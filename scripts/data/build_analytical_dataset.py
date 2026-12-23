@@ -22,6 +22,11 @@ FEATURE_COLUMNS = [
     "last_lap_time_s", "lap_time_std_s", "target_winner", "dataset_version",
     "feature_schema_version",
 ]
+MODEL_FEATURE_COLUMNS = [
+    "observed_laps", "position_at_cutoff", "mean_lap_time_s", "best_lap_time_s",
+    "last_lap_time_s", "lap_time_std_s",
+]
+SNAPSHOT_KEY_COLUMNS = ["event_id", "season", "round", "event_name", "cutoff_lap", "driver_id"]
 
 
 def event_id(season: int, round_number: int) -> str:
@@ -100,7 +105,7 @@ def build_cutoff_snapshots(
 
 def load_event_partitions(raw_root: Path) -> tuple[pd.DataFrame, pd.DataFrame, list[dict]]:
     result_frames, lap_frames, source_records = [], [], []
-    for metadata_path in sorted(raw_root.glob("season=*/round-*/event.json")):
+    for metadata_path in sorted(raw_root.glob("season=*/round*/event.json")):
         metadata = json.loads(metadata_path.read_text())
         if metadata.get("status") != "complete":
             continue
@@ -146,7 +151,7 @@ def build_dataset(raw_root: Path, versions_root: Path, cutoffs: Iterable[int]) -
         "sources": source_records,
     }
     version = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
-    name = f"race-{TRANSFORM_VERSION}-{version}"
+    name = f"{TRANSFORM_VERSION}-{version}"
     target = versions_root / name
     if target.exists():
         manifest = json.loads((target / "manifest.json").read_text())
@@ -173,7 +178,8 @@ def build_dataset(raw_root: Path, versions_root: Path, cutoffs: Iterable[int]) -
             "lap_rows": len(laps),
             "snapshot_rows": len(snapshots),
             "cutoffs": cutoffs,
-            "feature_columns": [c for c in FEATURE_COLUMNS if c not in {"target_winner"}],
+            "feature_columns": MODEL_FEATURE_COLUMNS,
+            "snapshot_key_columns": SNAPSHOT_KEY_COLUMNS,
             "label_columns": ["target_winner"],
             "files": {},
         }

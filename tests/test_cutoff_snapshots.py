@@ -1,7 +1,15 @@
+import json
+
+import duckdb
 import pandas as pd
 import pytest
 
-from scripts.data.build_analytical_dataset import FEATURE_COLUMNS, build_cutoff_snapshots
+from scripts.data.build_analytical_dataset import (
+    FEATURE_COLUMNS,
+    build_cutoff_snapshots,
+    build_dataset,
+    create_duckdb,
+)
 
 
 def fixtures():
@@ -60,3 +68,40 @@ def test_rejects_duplicate_event_driver_lap_keys():
     laps = pd.concat([laps, laps.iloc[[0]]], ignore_index=True)
     with pytest.raises(ValueError, match="duplicate event/driver/lap"):
         build_cutoff_snapshots(results, laps, [2], "test-version")
+
+
+def test_build_is_versioned_reproducible_and_queryable(tmp_path):
+    results, laps = fixtures()
+    raw_root = tmp_path / "raw"
+    event_dir = raw_root / "season=2024" / "round=01-example-gp"
+    event_dir.mkdir(parents=True)
+    results.to_csv(event_dir / "results.csv", index=False)
+    laps.to_csv(event_dir / "laps.csv", index=False)
+    (event_dir / "event.json").write_text(json.dumps({
+        "status": "complete", "season": 2024, "round": 1,
+        "event_date": "2024-03-02", "source": "synthetic fixture",
+        "source_schema_version": "fixture-v1", "dump_sha256": "fixture-sha",
+    }))
+    versions_root = tmp_path / "versions"
+
+    first = build_dataset(raw_root, versions_root, [1, 2])
+    first_manifest = json.loads((first / "manifest.json").read_text())
+    second = build_dataset(raw_root, tmp_path / "reproduced-versions", [1, 2])
+    second_manifest = json.loads((second / "manifest.json").read_text())
+
+    assert first.name == second.name
+    assert first_manifest["dataset_version"] == second_manifest["dataset_version"]
+    assert first_manifest["files"] == second_manifest["files"]
+    assert first_manifest["covered_events"] == ["2024-01"]
+    assert first_manifest["snapshot_rows"] == 4
+    assert first_manifest["source_records"][0]["source"] == "synthetic fixture"
+    assert "target_winner" not in first_manifest["feature_columns"]
+
+    database = first / "analytics.duckdb"
+    create_duckdb(first, database)
+    connection = duckdb.connect(str(database), read_only=True)
+    try:
+        assert connection.execute("select count(*) from results").fetchone()[0] == 2
+        assert connection.execute("select count(*) from snapshots where cutoff_lap = 2").fetchone()[0] == 2
+    finally:
+        connection.close()
