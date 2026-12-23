@@ -144,8 +144,13 @@ def load_openmeteo_year(weather_root: Path, year: int) -> dict[str, list[dict[st
 
 
 def build_dataset(detail_root: Path, fastf1_root: Path, weather_root: Path, stint_path: Path, output_root: Path) -> Path:
-    input_paths = sorted(detail_root.glob("*/*.json")) + sorted(fastf1_root.glob("season=*/round=*/event.json")) + sorted(weather_root.glob("season=*/round=*.json")) + [stint_path]
-    source_hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in input_paths}
+    input_paths = (
+        [(f"openf1/{path.relative_to(detail_root)}", path) for path in sorted(detail_root.glob("*/*.json"))]
+        + [(f"fastf1/{path.relative_to(fastf1_root)}", path) for path in sorted(fastf1_root.glob("season=*/round=*/event.json"))]
+        + [(f"openmeteo/{path.relative_to(weather_root)}", path) for path in sorted(weather_root.glob("season=*/round=*.json"))]
+        + [("openf1_stints/stints.parquet", stint_path)]
+    )
+    source_hashes = {key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in input_paths}
     version_hash = hashlib.sha256(json.dumps(source_hashes, sort_keys=True).encode()).hexdigest()[:16]
     dataset_version = f"{TRANSFORMATION_VERSION}-{version_hash}"
     output_root.mkdir(parents=True, exist_ok=True)
