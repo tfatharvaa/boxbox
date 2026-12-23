@@ -181,14 +181,17 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
     jolpica_pits = load_jolpica_pits(pit_root)
     state = build_lap_state(base, gaps, openf1_laps, openf1_pits, fastf1_laps, jolpica_pits, tyres)
     input_hashes = {
-        str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in (base_laps_path, gaps_path, tyre_path, tyre_dir / "stints.parquet", pit_root / "manifest.json")
+        "base_laps": hashlib.sha256(base_laps_path.read_bytes()).hexdigest(),
+        "lap_line_gaps": hashlib.sha256(gaps_path.read_bytes()).hexdigest(),
+        "openf1_tyre_laps": hashlib.sha256(tyre_path.read_bytes()).hexdigest(),
+        "openf1_stints": hashlib.sha256((tyre_dir / "stints.parquet").read_bytes()).hexdigest(),
+        "jolpica_pitstop_manifest": hashlib.sha256((pit_root / "manifest.json").read_bytes()).hexdigest(),
     }
     detail_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(detail_root.glob("*/*.json"))]
-    input_hashes["openf1_detail_raw"] = hashlib.sha256("".join(detail_hashes).encode()).hexdigest()
-    input_hashes["fastf1_sessions"] = hashlib.sha256("".join(
-        hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(fastf1_root.glob("season=*/round=*/event.json"))
-    ).encode()).hexdigest()
+    input_hashes["openf1_detail_sessions"] = hashlib.sha256("".join(detail_hashes).encode()).hexdigest()
+    fastf1_paths = sorted(fastf1_root.glob("season=*/round=*/*"))
+    fastf1_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in fastf1_paths if path.is_file()]
+    input_hashes["fastf1_event_files"] = hashlib.sha256("".join(fastf1_hashes).encode()).hexdigest()
     version_hash = hashlib.sha256(json.dumps(input_hashes, sort_keys=True).encode()).hexdigest()[:16]
     dataset_version = f"{TRANSFORMATION_VERSION}-{version_hash}"
     output_root.mkdir(parents=True, exist_ok=True)
