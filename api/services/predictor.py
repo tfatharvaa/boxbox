@@ -1,5 +1,6 @@
-from pathlib import Path
 from collections import Counter
+from functools import lru_cache
+from pathlib import Path
 import joblib
 import pandas as pd
 
@@ -28,6 +29,14 @@ MODEL_LABELS = {
 }
 
 
+class RaceNotFoundError(ValueError):
+    pass
+
+
+class ModelCompatibilityError(RuntimeError):
+    pass
+
+
 def get_dataset_path(lap: int) -> Path:
     return ROOT / "data" / "processed" / f"lap{lap}" / "base" / "dataset_clean.csv"
 
@@ -43,17 +52,31 @@ def load_dataset(lap: int) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+@lru_cache(maxsize=15)
+def _load_model(path: Path, modified_ns: int, size: int):
+    del modified_ns, size
+    model = joblib.load(path)
+    if not callable(getattr(model, "predict_proba", None)):
+        raise ModelCompatibilityError(f"Model artifact {path.name} does not support probability prediction.")
+    feature_count = getattr(model, "n_features_in_", len(FEATURE_COLS))
+    if feature_count != len(FEATURE_COLS):
+        raise ModelCompatibilityError(
+            f"Model artifact {path.name} expects {feature_count} features, "
+            f"but this application supplies {len(FEATURE_COLS)}."
+        )
+    return model
+
+
 def load_model(model_name: str, lap: int):
     model_dir = get_model_dir(model_name, lap)
     tuned = model_dir / "model_tuned.pkl"
-    base = model_dir / "model.pkl"
+    model_path = tuned if tuned.exists() else model_dir / "model.pkl"
+    if not model_path.exists():
+        raise FileNotFoundError(f"No model found in {model_dir}")
 
-    if tuned.exists():
-        return joblib.load(tuned), tuned.name
-    if base.exists():
-        return joblib.load(base), base.name
-
-    raise FileNotFoundError(f"No model found in {model_dir}")
+    metadata = model_path.stat()
+    model = _load_model(model_path, metadata.st_mtime_ns, metadata.st_size)
+    return model, model_path.name
 
 
 def get_available_races():
@@ -116,6 +139,7 @@ def predict_one_model_one_checkpoint(model_name: str, lap: int, year: int, event
         "predicted_winner": predicted["driver"],
         "predicted_driver_number": int(predicted["driver_number"]) if pd.notna(predicted["driver_number"]) else None,
         "predicted_win_probability": float(predicted["pred_proba"]),
+        "driver_probabilities": dict(zip(race_df["driver"], race_df["pred_proba"])),
         "actual_winner": actual_driver,
         "actual_rank": actual_rank,
         "top5": top5.to_dict(orient="records"),
@@ -147,7 +171,7 @@ def run_ensemble_prediction(year: int, event: str):
                 results.append(r)
 
     if not results:
-        raise ValueError("No predictions could be generated for this race.")
+        raise RaceNotFoundError(f"No predictions are available for {year} {event}.")
 
     summary_df = pd.DataFrame(
         [
@@ -179,13 +203,20 @@ def run_ensemble_prediction(year: int, event: str):
 
     final_winner, decision_reason, agreement_count = choose_final_prediction(latest_raw_df)
 
-    xgb_latest = latest_raw_df[latest_raw_df["model"] == "xgboost"]
-    if not xgb_latest.empty:
-        confidence_value = float(xgb_latest.iloc[0]["predicted_win_probability"])
+    xgb_result = next(
+        (result for result in results if result["lap"] == latest_lap and result["model"] == "xgboost"),
+        None,
+    )
+    if xgb_result is not None:
+        confidence_value = float(xgb_result["driver_probabilities"].get(final_winner, 0.0))
         confidence_label = "Confidence (XGBoost)"
     else:
-        confidence_value = float(latest_raw_df["predicted_win_probability"].max())
-        confidence_label = "Confidence"
+        winning_model = next(
+            result for result in results
+            if result["lap"] == latest_lap and result["predicted_winner"] == final_winner
+        )
+        confidence_value = winning_model["predicted_win_probability"]
+        confidence_label = f"Confidence ({MODEL_LABELS[winning_model['model']]})"
 
     actual_winner = None
     actuals = summary_df["actual_winner"].dropna().unique().tolist()
@@ -219,7 +250,7 @@ def run_single_model_prediction(year: int, event: str, selected_model: str):
             results.append(r)
 
     if not results:
-        raise ValueError("No predictions could be generated for this race.")
+        raise RaceNotFoundError(f"No predictions are available for {year} {event}.")
 
     summary_df = pd.DataFrame(
         [
@@ -235,8 +266,11 @@ def run_single_model_prediction(year: int, event: str, selected_model: str):
     ).sort_values("lap").reset_index(drop=True)
 
     latest = max(results, key=lambda x: x["lap"])
+    public_latest = {
+        key: value for key, value in latest.items() if key != "driver_probabilities"
+    }
 
     return {
         "summary": summary_df.to_dict(orient="records"),
-        "latest": latest,
+        "latest": public_latest,
     }

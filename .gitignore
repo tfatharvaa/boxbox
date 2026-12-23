@@ -21,3 +21,8 @@ node_modules/
 /results/**/*.joblib
 /cache/
 /fastf1_cache/
+
+# Local planning and progress
+/docs/
+/PROGRESS.md
+/AGENTS.md
