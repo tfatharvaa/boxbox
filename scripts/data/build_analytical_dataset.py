@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -113,6 +114,10 @@ def load_event_partitions(raw_root: Path) -> tuple[pd.DataFrame, pd.DataFrame, l
         lap_frames.append(laps)
         source_records.append({
             "event_id": event_id(metadata["season"], metadata["round"]),
+            "event_date": metadata.get("event_date"),
+            "source": metadata.get("source"),
+            "source_schema_version": metadata.get("source_schema_version", metadata.get("schema_version")),
+            "source_revision": metadata.get("dump_sha256"),
             "metadata_sha256": hashlib.sha256(metadata_path.read_bytes()).hexdigest(),
             "results_sha256": hashlib.sha256(results_path.read_bytes()).hexdigest(),
             "laps_sha256": hashlib.sha256(laps_path.read_bytes()).hexdigest(),
@@ -158,8 +163,10 @@ def build_dataset(raw_root: Path, versions_root: Path, cutoffs: Iterable[int]) -
         snapshots.to_parquet(temp_dir / "snapshots.parquet", index=False)
         manifest = {
             "dataset_version": name,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
             "transformation_version": TRANSFORM_VERSION,
             "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "covered_events": [row["event_id"] for row in source_records],
             "source_records": source_records,
             "event_count": len(source_records),
             "result_rows": len(results),
