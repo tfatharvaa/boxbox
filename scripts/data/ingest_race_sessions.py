@@ -161,7 +161,7 @@ def flatten_jolpica_laps(
                 "driver_number": driver_numbers.get(driver_id),
                 "lap_number": lap_number,
                 "position": pd.to_numeric(timing.get("position"), errors="coerce"),
-                "lap_time": seconds(timing.get("time")),
+                "lap_time": round(seconds(timing.get("time")), 3) if seconds(timing.get("time")) is not None else None,
                 "pit_in_time": pd.NA,
                 "pit_out_time": pd.NA,
                 "sector1_time": pd.NA,

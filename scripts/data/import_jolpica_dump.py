@@ -43,6 +43,10 @@ def driver_join_tables(
     team_drivers: pd.DataFrame,
     drivers: pd.DataFrame,
 ) -> pd.DataFrame:
+    driver_columns = [
+        column for column in ("id", "reference", "abbreviation", "permanent_car_number")
+        if column in drivers.columns
+    ]
     entry = session_entries.merge(
         round_entries[["id", "car_number", "team_driver_id"]],
         left_on="round_entry_id", right_on="id", how="left", suffixes=("", "_round_entry"),
@@ -52,11 +56,14 @@ def driver_join_tables(
         left_on="team_driver_id", right_on="id", how="left", suffixes=("", "_team_driver"),
     )
     entry = entry.merge(
-        drivers[["id", "reference", "abbreviation", "permanent_car_number"]],
+        drivers[driver_columns],
         left_on="driver_id", right_on="id", how="left", suffixes=("", "_driver"),
     )
-    entry["driver_id"] = entry["reference"].fillna(entry["abbreviation"])
-    entry["driver_number"] = entry["car_number"].fillna(entry["permanent_car_number"])
+    reference = entry["reference"] if "reference" in entry else pd.Series(pd.NA, index=entry.index)
+    abbreviation = entry["abbreviation"] if "abbreviation" in entry else pd.Series(pd.NA, index=entry.index)
+    permanent_number = entry["permanent_car_number"] if "permanent_car_number" in entry else pd.Series(pd.NA, index=entry.index)
+    entry["driver_id"] = reference.fillna(abbreviation)
+    entry["driver_number"] = entry["car_number"].fillna(permanent_number)
     return entry
 
 
