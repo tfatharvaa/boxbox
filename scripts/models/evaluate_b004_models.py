@@ -12,9 +12,12 @@ import sklearn
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+try:
+    from build_b004_temporal_features import CONTROL_FEATURES, WEATHER_FEATURES
+except ModuleNotFoundError:
+    from scripts.models.build_b004_temporal_features import CONTROL_FEATURES, WEATHER_FEATURES
 
 SEED = 42
 SPLITS = {"model_fit": list(range(2019, 2023)), "calibration": [2023], "validation": [2024], "test": [2025, 2026]}
@@ -28,6 +31,9 @@ ABLATIONS = {
     "position_plus_gaps": POSITION + GAPS,
     "position_gaps_pace": POSITION + GAPS + PACE,
     "strategy_adds_tyres_pits": POSITION + GAPS + PACE + TYRE_PIT,
+    "weather_adds": POSITION + GAPS + PACE + TYRE_PIT + WEATHER_FEATURES,
+    "race_control_adds": POSITION + GAPS + PACE + TYRE_PIT + CONTROL_FEATURES,
+    "weather_and_race_control": POSITION + GAPS + PACE + TYRE_PIT + WEATHER_FEATURES + CONTROL_FEATURES,
 }
 
 
@@ -49,14 +55,14 @@ def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000, calibration_sta
     d = frame[["event_id", "target_winner", "position_at_cutoff"]].copy()
     d["score"] = np.asarray(scores, dtype=float)
     race_rows = []
-    for _, g in d.groupby("event_id", sort=True):
+    for event_id, g in d.groupby("event_id", sort=True):
         y = g.target_winner.to_numpy(bool)
         if y.sum() != 1:
             continue
         p = np.clip(g.score.to_numpy(), 1e-12, None); p /= p.sum()
         order = np.argsort(-p)
         predicted = int(order[0])
-        race_rows.append({"log_loss": float(-np.log(p[y][0])), "multiclass_brier": float(np.square(p-y.astype(float)).sum()), "top1_accuracy": float(y[predicted]), "top3_accuracy": float(y[order[:3]].any()), "confidence": float(p[predicted]), "confidence_correct": float(y[predicted])})
+        race_rows.append({"event_id": event_id, "log_loss": float(-np.log(p[y][0])), "multiclass_brier": float(np.square(p-y.astype(float)).sum()), "top1_accuracy": float(y[predicted]), "top3_accuracy": float(y[order[:3]].any()), "confidence": float(p[predicted]), "confidence_correct": float(y[predicted])})
         pos = pd.to_numeric(g.position_at_cutoff, errors="coerce").to_numpy()
         race_rows[-1]["leader_baseline_top1"] = float(y[np.nanargmin(np.where(np.isfinite(pos), pos, np.inf))])
     if not race_rows:
@@ -76,6 +82,7 @@ def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000, calibration_sta
         draws = values[indices].mean(axis=1)
         result[metric] = float(values.mean())
         result[f"{metric}_race_bootstrap_95ci"] = [float(np.quantile(draws, 0.025)), float(np.quantile(draws, 0.975))]
+    result["race_level_metrics"] = scores_frame.to_dict("records")
     return result
 
 
@@ -119,10 +126,52 @@ def evaluate_ranker(train, val, cols, seed=SEED):
     return scores
 
 
+def paired_ablation_comparisons(rows, seed=SEED, bootstrap_draws=2000):
+    """Compare added feature groups using paired race resampling across cutoffs."""
+    baseline_name = "strategy_adds_tyres_pits"
+    challengers = ("weather_adds", "race_control_adds", "weather_and_race_control")
+    metrics = ("log_loss", "multiclass_brier", "top1_accuracy", "top3_accuracy")
+    lookup = {
+        (row["cutoff_lap"], row["model"], row.get("calibration", "none"), row["ablation"]): row
+        for row in rows
+    }
+    reports = []
+    scopes = sorted({(row["model"], row.get("calibration", "none")) for row in rows})
+    for model_name, calibration in scopes:
+        for challenger in challengers:
+            per_race: dict[str, dict[str, list[float]]] = {}
+            for cutoff in (5, 10, 15, 20, 25):
+                base = lookup.get((cutoff, model_name, calibration, baseline_name))
+                candidate = lookup.get((cutoff, model_name, calibration, challenger))
+                if base is None or candidate is None:
+                    continue
+                base_by_event = {row["event_id"]: row for row in base.get("race_level_metrics", [])}
+                candidate_by_event = {row["event_id"]: row for row in candidate.get("race_level_metrics", [])}
+                for event in sorted(set(base_by_event) & set(candidate_by_event)):
+                    target = per_race.setdefault(event, {metric: [] for metric in metrics})
+                    for metric in metrics:
+                        target[metric].append(candidate_by_event[event][metric] - base_by_event[event][metric])
+            events = sorted(per_race)
+            if not events:
+                continue
+            rng = np.random.default_rng(seed)
+            indices = rng.integers(0, len(events), size=(bootstrap_draws, len(events)))
+            report = {"model": model_name, "calibration": calibration, "comparison": f"{challenger} - {baseline_name}", "eligible_races": len(events)}
+            for metric in metrics:
+                values = np.asarray([np.mean(per_race[event][metric]) for event in events], dtype=float)
+                draws = values[indices].mean(axis=1)
+                report[f"delta_{metric}"] = float(values.mean())
+                report[f"delta_{metric}_race_cluster_bootstrap_95ci"] = [float(np.quantile(draws, .025)), float(np.quantile(draws, .975))]
+            reports.append(report)
+    return reports
+
+
 def main():
     started = time.perf_counter()
-    path = Path("data/experiments/b004/features.parquet")
-    data = pd.read_parquet(path)
+    path = Path("data/experiments/b004/features_with_temporal.parquet")
+    # Restrict the loaded rows to train, calibration, and validation years.
+    # The 2025–2026 final test seasons are not read or scored.
+    data = pd.read_parquet(path, filters=[("season", "<=", 2024)])
     rows = []
     for cutoff in (5, 10, 15, 20, 25):
         group = data.loc[data.cutoff_lap.eq(cutoff)].copy()
@@ -156,10 +205,11 @@ def main():
         versions["xgboost"] = xgboost.__version__
     except ImportError:
         versions["xgboost"] = None
-    manifest = {"experiment_id": "B-004-model-family-validation-v4", "feature_schema": "b004-cutoff-features-v2", "seed": SEED, "split": SPLITS, "calibration": "Binary Platt scaling is fitted on 2023 scores from base models trained only on 2019–2022; all 2024 validation metrics remain out of calibration fit. Per-event probabilities are then normalized for winner ranking.", "versions": versions, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "elapsed_seconds": time.perf_counter()-started, "limitations": ["Calibration uses one chronological year (2023); 2024 is the external validation year and 2025–2026 remain untouched.", "Timestamped weather and race-control features remain excluded because the historical live session clock origin is not verified.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); broader feature ablations and final untouched-test comparison remain before selection."]}
+    paired = paired_ablation_comparisons(rows)
+    manifest = {"experiment_id": "B-004-model-family-validation-v5-temporal", "feature_schema": "b004-cutoff-features-v3", "seed": SEED, "split": SPLITS, "calibration": "Binary Platt scaling is fitted on 2023 scores from base models trained only on 2019–2022; all 2024 validation metrics remain out of calibration fit. Per-event probabilities are then normalized for winner ranking.", "versions": versions, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "paired_ablation_comparisons": paired, "elapsed_seconds": time.perf_counter()-started, "limitations": ["Calibration uses one chronological year (2023); 2024 is the external validation year and 2025–2026 remain untouched.", "FastF1 2021–2022 race-control timestamps have unknown timezone origins and are excluded; only UTC-verified race-control rows are used.", "OpenF1 lap date_start is documented as approximate; within-event alignment is cross-checked against independent F1Archive lap timestamps and events above a 1-second residual threshold are excluded.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); no candidate is selected and the final test split remains closed."]}
     out = Path("data/experiments/b004/evaluation.json")
     out.write_text(json.dumps(manifest, indent=2) + "\n")
-    pd.DataFrame(rows).to_csv(out.with_name("validation_metrics.csv"), index=False)
+    pd.DataFrame(rows).drop(columns=["race_level_metrics"], errors="ignore").to_csv(out.with_name("validation_metrics.csv"), index=False)
     print(pd.DataFrame(rows).groupby(["cutoff_lap", "ablation", "model"], as_index=False)[["log_loss", "top1_accuracy"]].mean().to_string(index=False))
     print(f"results={len(rows)} output={out}")
 
