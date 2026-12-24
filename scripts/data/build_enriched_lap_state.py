@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
-TRANSFORMATION_VERSION = "race-lap-state-v2"
+TRANSFORMATION_VERSION = "race-lap-state-v6"
 KEY = ["event_id", "driver_id", "lap_number"]
 NUMBER_KEY = ["event_id", "driver_number", "lap_number"]
 
@@ -83,9 +83,10 @@ def load_fastf1_laps(fastf1_root: Path) -> pd.DataFrame:
             ("Sector1Time_s", "fastf1_sector1_s"), ("Sector2Time_s", "fastf1_sector2_s"),
             ("Sector3Time_s", "fastf1_sector3_s"), ("Compound", "fastf1_compound"),
             ("TyreLife", "fastf1_tyre_age"), ("Stint", "fastf1_stint_number"),
+            ("TrackStatus", "fastf1_track_status"),
         ):
             frame[target] = frame[source] if source in frame else pd.NA
-        rows.append(frame[["event_id", "driver_number", "lap_number", "fastf1_sector1_s", "fastf1_sector2_s", "fastf1_sector3_s", "fastf1_compound", "fastf1_tyre_age", "fastf1_stint_number"]])
+        rows.append(frame[["event_id", "driver_number", "lap_number", "fastf1_sector1_s", "fastf1_sector2_s", "fastf1_sector3_s", "fastf1_compound", "fastf1_tyre_age", "fastf1_stint_number", "fastf1_track_status"]])
     result = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
     if not result.empty:
         result = result.dropna(subset=["driver_number", "lap_number"])
@@ -149,6 +150,52 @@ def load_tracinginsights_laps(source_root: Path) -> pd.DataFrame:
     return result
 
 
+def load_f1archive_laps(source_root: Path) -> pd.DataFrame:
+    rows = []
+    for path in sorted(source_root.glob("season=*/round=*/laps.json")):
+        season = int(path.parts[-3].split("=")[1])
+        round_number = int(path.parts[-2].split("=")[1])
+        for row in json.loads(path.read_text()):
+            rows.append({
+                "event_id": event_id(season, round_number),
+                "driver_number": row.get("driver"),
+                "lap_number": row.get("lap"),
+                "f1archive_sector1_s": pd.to_numeric(pd.Series([row.get("s1_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s1_ns") is not None else pd.NA,
+                "f1archive_sector2_s": pd.to_numeric(pd.Series([row.get("s2_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s2_ns") is not None else pd.NA,
+                "f1archive_sector3_s": pd.to_numeric(pd.Series([row.get("s3_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s3_ns") is not None else pd.NA,
+                "f1archive_compound": row.get("compound"),
+                "f1archive_tyre_age": row.get("tyre_age"),
+                "f1archive_track_status": row.get("track_status"),
+                "f1archive_deleted": row.get("deleted"),
+                "f1archive_deleted_reason": row.get("deleted_reason"),
+                "f1archive_is_accurate": row.get("is_accurate"),
+            })
+    result = pd.DataFrame(rows)
+    if result.empty:
+        return result
+    result["driver_number"] = pd.to_numeric(result["driver_number"], errors="coerce")
+    result["lap_number"] = pd.to_numeric(result["lap_number"], errors="coerce")
+    result["f1archive_tyre_age"] = pd.to_numeric(result["f1archive_tyre_age"], errors="coerce")
+    for column in ("f1archive_deleted", "f1archive_is_accurate"):
+        result[column] = result[column].astype("boolean")
+    # F1Archive can expose multiple non-lap placeholders with lap=0 (notably
+    # pre-race state transitions). They cannot join to a base lap observation.
+    result = result.dropna(subset=["driver_number", "lap_number"])
+    result = result[result["lap_number"] > 0].copy()
+    if result.duplicated(NUMBER_KEY).any():
+        raise ValueError("F1Archive laps contain duplicate event/driver/lap keys")
+    return result
+
+
+def resolve_f1archive_laps_root(source_root: Path) -> Path:
+    if (source_root / "manifest.json").is_file():
+        return source_root
+    versions = sorted(source_root.glob("f1archive-laps-v1-*/manifest.json"))
+    if len(versions) > 1:
+        raise ValueError("multiple F1Archive lap versions found; pass the desired version directory explicitly")
+    return versions[0].parent if versions else source_root
+
+
 def build_lap_state(
     base_laps: pd.DataFrame,
     gaps: pd.DataFrame,
@@ -158,6 +205,7 @@ def build_lap_state(
     jolpica_pits: pd.DataFrame,
     tyre_laps: pd.DataFrame,
     tracinginsights_laps: pd.DataFrame | None = None,
+    f1archive_laps: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     base = base_laps.copy()
     base["event_id"] = [event_id(y, r) for y, r in zip(base["season"], base["round"])]
@@ -177,6 +225,8 @@ def build_lap_state(
         result = result.merge(supplement, on=NUMBER_KEY, how="left", validate="one_to_one")
     if tracinginsights_laps is not None and not tracinginsights_laps.empty:
         result = result.merge(tracinginsights_laps, on=NUMBER_KEY, how="left", validate="one_to_one")
+    if f1archive_laps is not None and not f1archive_laps.empty:
+        result = result.merge(f1archive_laps, on=NUMBER_KEY, how="left", validate="one_to_one")
     def coalesce_numeric(*names: str) -> pd.Series:
         combined = pd.Series(float("nan"), index=result.index, dtype="float64")
         for name in names:
@@ -191,21 +241,23 @@ def build_lap_state(
                 combined = combined.fillna(result[name])
         return combined
 
-    result["sector1_time_s"] = coalesce_numeric("openf1_sector1_s", "fastf1_sector1_s", "tracinginsights_sector1_s")
-    result["sector2_time_s"] = coalesce_numeric("openf1_sector2_s", "fastf1_sector2_s", "tracinginsights_sector2_s")
-    result["sector3_time_s"] = coalesce_numeric("openf1_sector3_s", "fastf1_sector3_s", "tracinginsights_sector3_s")
+    result["sector1_time_s"] = coalesce_numeric("openf1_sector1_s", "fastf1_sector1_s", "tracinginsights_sector1_s", "f1archive_sector1_s")
+    result["sector2_time_s"] = coalesce_numeric("openf1_sector2_s", "fastf1_sector2_s", "tracinginsights_sector2_s", "f1archive_sector2_s")
+    result["sector3_time_s"] = coalesce_numeric("openf1_sector3_s", "fastf1_sector3_s", "tracinginsights_sector3_s", "f1archive_sector3_s")
     result["sector_source"] = result.apply(
         lambda row: "OpenF1" if pd.notna(row.get("openf1_sector1_s")) or pd.notna(row.get("openf1_sector2_s")) or pd.notna(row.get("openf1_sector3_s")) else (
             "FastF1" if pd.notna(row.get("fastf1_sector1_s")) or pd.notna(row.get("fastf1_sector2_s")) or pd.notna(row.get("fastf1_sector3_s")) else (
-                "TracingInsights/FastF1" if pd.notna(row.get("tracinginsights_sector1_s")) or pd.notna(row.get("tracinginsights_sector2_s")) or pd.notna(row.get("tracinginsights_sector3_s")) else "unavailable"
+                "TracingInsights/FastF1" if pd.notna(row.get("tracinginsights_sector1_s")) or pd.notna(row.get("tracinginsights_sector2_s")) or pd.notna(row.get("tracinginsights_sector3_s")) else (
+                    "F1Archive" if pd.notna(row.get("f1archive_sector1_s")) or pd.notna(row.get("f1archive_sector2_s")) or pd.notna(row.get("f1archive_sector3_s")) else "unavailable"
+                )
             )
         ), axis=1,
     )
     result = result.merge(tyre_laps[["season", "round", "driver_id", "lap_number", "compound", "tyre_age", "stint_number"]].rename(columns={
         "compound": "openf1_compound", "tyre_age": "openf1_tyre_age", "stint_number": "openf1_stint_number",
     }), on=["season", "round", "driver_id", "lap_number"], how="left", validate="one_to_one")
-    result["compound"] = coalesce_values("openf1_compound", "fastf1_compound", "tracinginsights_compound")
-    result["tyre_age"] = coalesce_numeric("openf1_tyre_age", "fastf1_tyre_age", "tracinginsights_tyre_age")
+    result["compound"] = coalesce_values("openf1_compound", "fastf1_compound", "tracinginsights_compound", "f1archive_compound")
+    result["tyre_age"] = coalesce_numeric("openf1_tyre_age", "fastf1_tyre_age", "tracinginsights_tyre_age", "f1archive_tyre_age")
     fastf1_stint = pd.to_numeric(result["fastf1_stint_number"], errors="coerce") if "fastf1_stint_number" in result else pd.Series(pd.NA, index=result.index, dtype="Float64")
     result["stint_number"] = pd.Series(pd.NA, index=result.index, dtype="Float64")
     if "openf1_stint_number" in result:
@@ -214,12 +266,29 @@ def build_lap_state(
     result["tyre_source"] = result.apply(
         lambda row: "OpenF1" if pd.notna(row.get("openf1_compound")) or pd.notna(row.get("openf1_tyre_age")) else (
             "FastF1" if pd.notna(row.get("fastf1_compound")) or pd.notna(row.get("fastf1_tyre_age")) else (
-                "TracingInsights/FastF1" if pd.notna(row.get("tracinginsights_compound")) or pd.notna(row.get("tracinginsights_tyre_age")) else "unavailable"
+                "TracingInsights/FastF1" if pd.notna(row.get("tracinginsights_compound")) or pd.notna(row.get("tracinginsights_tyre_age")) else (
+                    "F1Archive" if pd.notna(row.get("f1archive_compound")) or pd.notna(row.get("f1archive_tyre_age")) else "unavailable"
+                )
             )
         ), axis=1,
     )
-    if "tracinginsights_track_status" in result:
-        result["track_status_code"] = result["tracinginsights_track_status"].astype("string")
+    # FastF1 exposes TrackStatus on the lap row itself. Preserve that direct
+    # association for 2021–2022; TracingInsights supplies the equivalent lap
+    # field for 2019–2020. Do not synthesize lap values from temporal events
+    # here: an as-of join at lap end would not represent flags encountered
+    # during the full lap.
+    def normalize_status_code(value: object) -> object:
+        if pd.isna(value):
+            return pd.NA
+        try:
+            numeric = float(value)
+            if numeric.is_integer():
+                return str(int(numeric))
+        except (TypeError, ValueError):
+            pass
+        return str(value)
+
+    result["track_status_code"] = coalesce_values("fastf1_track_status", "tracinginsights_track_status", "f1archive_track_status").map(normalize_status_code).astype("string")
     if not jolpica_pits.empty:
         result = result.merge(jolpica_pits, on=KEY, how="left", validate="one_to_one")
     else:
@@ -232,7 +301,7 @@ def build_lap_state(
     return result.sort_values(KEY, kind="stable").reset_index(drop=True)
 
 
-def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root: Path, pit_root: Path, tyre_dir: Path, output_root: Path, historical_root: Path | None = None) -> Path:
+def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root: Path, pit_root: Path, tyre_dir: Path, output_root: Path, historical_root: Path | None = None, f1archive_laps_root: Path | None = None) -> Path:
     base_laps_path = base_dir / "laps.parquet"
     gaps_path = gap_dir / "lap_line_gaps.parquet"
     tyre_path = tyre_dir / "tyre_laps.parquet"
@@ -243,7 +312,9 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
     fastf1_laps = load_fastf1_laps(fastf1_root)
     jolpica_pits = load_jolpica_pits(pit_root)
     tracinginsights_laps = load_tracinginsights_laps(historical_root) if historical_root and historical_root.exists() else pd.DataFrame()
-    state = build_lap_state(base, gaps, openf1_laps, openf1_pits, fastf1_laps, jolpica_pits, tyres, tracinginsights_laps)
+    f1archive_laps_root = resolve_f1archive_laps_root(f1archive_laps_root) if f1archive_laps_root and f1archive_laps_root.exists() else f1archive_laps_root
+    f1archive_laps = load_f1archive_laps(f1archive_laps_root) if f1archive_laps_root and f1archive_laps_root.exists() else pd.DataFrame()
+    state = build_lap_state(base, gaps, openf1_laps, openf1_pits, fastf1_laps, jolpica_pits, tyres, tracinginsights_laps, f1archive_laps)
     input_hashes = {
         "base_laps": hashlib.sha256(base_laps_path.read_bytes()).hexdigest(),
         "lap_line_gaps": hashlib.sha256(gaps_path.read_bytes()).hexdigest(),
@@ -262,7 +333,12 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
         source_manifest = json.loads((historical_root / "manifest.json").read_text())
         commits = sorted({race["repository_commit"] for race in source_manifest.get("races", []) if race.get("repository_commit")})
         input_hashes["tracinginsights_repository_commits"] = hashlib.sha256(json.dumps(commits).encode()).hexdigest()
-    version_hash = hashlib.sha256(json.dumps(input_hashes, sort_keys=True).encode()).hexdigest()[:16]
+    f1archive_paths = sorted(f1archive_laps_root.glob("season=*/round=*/laps.json")) if f1archive_laps_root and f1archive_laps_root.exists() else []
+    input_hashes["f1archive_lap_files"] = hashlib.sha256("".join(hashlib.sha256(path.read_bytes()).hexdigest() for path in f1archive_paths).encode()).hexdigest()
+    if f1archive_laps_root and (f1archive_laps_root / "manifest.json").is_file():
+        source_manifest = json.loads((f1archive_laps_root / "manifest.json").read_text())
+        input_hashes["f1archive_lap_manifest"] = hashlib.sha256((f1archive_laps_root / "manifest.json").read_bytes()).hexdigest()
+    version_hash = hashlib.sha256(json.dumps({"transformation_version": TRANSFORMATION_VERSION, "inputs": input_hashes}, sort_keys=True).encode()).hexdigest()[:16]
     dataset_version = f"{TRANSFORMATION_VERSION}-{version_hash}"
     output_root.mkdir(parents=True, exist_ok=True)
     target = output_root / dataset_version
@@ -273,8 +349,12 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
         state_path = temporary / "lap_state.parquet"
         state.to_parquet(state_path, index=False)
         field_coverage = {}
-        for field in ("lap_line_gap_to_leader_s", "lap_line_interval_to_ahead_s", "sector1_time_s", "sector2_time_s", "sector3_time_s", "compound", "tyre_age", "pit_stop_count_on_lap", "jolpica_stop_duration_s", "openf1_lane_duration_s"):
+        for field in ("lap_line_gap_to_leader_s", "lap_line_interval_to_ahead_s", "sector1_time_s", "sector2_time_s", "sector3_time_s", "compound", "tyre_age", "stint_number", "track_status_code", "pit_stop_count_on_lap", "jolpica_stop_duration_s", "openf1_lane_duration_s", "openf1_stop_duration_s"):
             field_coverage[field] = {str(year): int(part[field].notna().sum()) for year, part in state.groupby("season")}
+        f1archive_field_coverage = {
+            field: {str(year): int(part[field].notna().sum()) for year, part in state.groupby("season")}
+            for field in ("f1archive_sector1_s", "f1archive_sector2_s", "f1archive_sector3_s", "f1archive_compound", "f1archive_tyre_age", "f1archive_track_status", "f1archive_deleted", "f1archive_is_accurate")
+        }
         manifest = {
             "dataset_version": dataset_version,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -282,10 +362,13 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
             "base_dataset_version": json.loads((base_dir / "manifest.json").read_text())["dataset_version"],
             "row_count": len(state), "event_count": int(state[["season", "round"]].drop_duplicates().shape[0]),
             "source_hashes": input_hashes, "field_rows_nonnull_by_season": field_coverage,
+            "f1archive_field_rows_nonnull_by_season": f1archive_field_coverage,
             "weather_and_race_control": "timestamped source observations remain in per-session JSON/CSV source tables; join as-of a timestamp, never by race label or future state",
             "known_source_limits": [
                 "Gap fields describe lap-line state, not an instantaneous in-sector gap.",
                 "No high-frequency live interval feed is included for 2019–2022; lap-line crossing differences remain the gap feature for those seasons.",
+                "F1Archive lap tables are used as source fallbacks for sectors, tyres and direct lap-level track status; 95 lap-zero placeholders at 2020 Austria are excluded from lap joins.",
+                "The 2020 Austrian F1Archive lap feed has no matching base keys for laps 10–14, and the 2026 Mexico City feed ends at lap 56 while the base includes laps through lap 71. Other ingested sources fill some but not all of these cells; unmatched base keys remain null.",
                 "Source-reported null and unmatched lap keys are retained; sector, tyre and track-status values are not imputed.",
             ],
             "files": {"lap_state.parquet": hashlib.sha256(state_path.read_bytes()).hexdigest()},
@@ -305,8 +388,9 @@ def main() -> int:
     parser.add_argument("--tyre-dir", type=Path, default=Path("data/versions/openf1-tyre-v1-e8147be3c2df36bc"))
     parser.add_argument("--output-root", type=Path, default=Path("data/versions"))
     parser.add_argument("--historical-root", type=Path, default=Path("data/raw/tracinginsights_race_tables/tracinginsights-race-tables-v1-15d832bbe1cdd53d"))
+    parser.add_argument("--f1archive-laps-root", type=Path, default=Path("data/raw/f1archive_laps"))
     args = parser.parse_args()
-    target = build_dataset(args.base_dir, args.gap_dir, args.detail_root, args.fastf1_root, args.pit_root, args.tyre_dir, args.output_root, args.historical_root)
+    target = build_dataset(args.base_dir, args.gap_dir, args.detail_root, args.fastf1_root, args.pit_root, args.tyre_dir, args.output_root, args.historical_root, args.f1archive_laps_root)
     print(f"dataset={target}")
     return 0
 
