@@ -2,8 +2,8 @@
 
 :root {
   color-scheme: dark;
-  --font-heading: var(--font-montserrat);
-  --font-body: var(--font-space-grotesk);
+  --font-heading: "Montserrat", "Arial", sans-serif;
+  --font-body: "Space Grotesk", "Arial", sans-serif;
 }
 
 html,
@@ -13,13 +13,13 @@ body {
 }
 
 body {
-  font-family: var(--font-space-grotesk), sans-serif;
+  font-family: var(--font-body);
 }
 
 .font-heading {
-  font-family: var(--font-montserrat), sans-serif !important;
+  font-family: var(--font-heading) !important;
 }
 
 .font-body {
-  font-family: var(--font-space-grotesk), sans-serif !important;
+  font-family: var(--font-body) !important;
 }
