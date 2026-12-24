@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from scripts.models.build_b004_features import build_features
+from scripts.models.build_b004_features import FEATURES, build_features
 from scripts.models.evaluate_b004_models import race_metrics
 
 
@@ -17,7 +17,28 @@ def test_features_use_only_rows_through_cutoff_and_keep_final_label_separate():
     assert row.last_lap_time_s == 91.0
     assert row.rolling3_lap_time_s == 90.5
     assert row.pit_stops_so_far == 0
+    assert row.position_gain_since_start == 1
+    assert row.compound_soft == 0
     assert bool(row.target_winner)
+    assert row.target_finish_position == 1
+    assert "target_finish_position" not in FEATURES
+
+
+def test_engineered_pace_trends_stop_at_the_requested_cutoff():
+    laps = pd.DataFrame({
+        "season": [2024] * 7, "round": [1] * 7, "event_name": ["Race"] * 7,
+        "driver_id": ["a"] * 7, "lap_number": range(1, 8),
+        "lap_time": [100, 99, 98, 97, 96, 95, 50],
+        "position": [10, 9, 8, 7, 6, 5, 1],
+        "lap_line_gap_to_leader_s": [20, 18, 16, 14, 12, 10, 0],
+        "compound": ["MEDIUM"] * 7,
+    })
+    results = pd.DataFrame({"season": [2024], "round": [1], "driver_id": ["a"], "position": [1]})
+    row = build_features(laps, results, (6,)).iloc[0]
+    assert row.pace_trend_s_per_lap == pytest.approx(-1.0)
+    assert row.pace_delta_last3_vs_prior3_s == pytest.approx(-3.0)
+    assert row.position_gain_since_start == 5
+    assert row.compound_medium == 1
 
 
 def test_duplicate_lap_keys_are_rejected():
