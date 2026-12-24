@@ -14,6 +14,8 @@
 
 - Added the v2 roadmap, stage gates, engineering specifications, contribution workflow, and Stage 0 inventory.
 
+- Added a local B-005 candidate export workflow with per-cutoff bundles, serialization parity checks, resource measurements, and a model-card draft. Artifacts remain ignored and are not activated or released.
+
 ## v1.0.0
 
 The original extracted university project includes race winner prediction, historical datasets and experiments, a FastAPI backend, a Next.js frontend, and a legacy Streamlit application. The tagged source and observed behavior are recorded in the [Stage 0 baseline](docs/progress/BASELINE.md).
