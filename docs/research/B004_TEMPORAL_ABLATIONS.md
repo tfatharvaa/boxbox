@@ -36,7 +36,21 @@ Paired race-cluster mean changes versus the strategy group, averaged over models
 
 Positive loss/Brier changes are worse. Effects vary by model. Weather did not produce a consistent paired log-loss improvement; race control helped some models and harmed others; using both together increased average log loss and lowered top-1. No candidate or temporal feature group is selected.
 
-Platt calibration remains mixed. Across strategy and temporal groups, average validation log loss is not consistently better than the uncalibrated run. Calibration remains diagnostic only.
+Platt calibration is mixed across model/feature groups; it is not applied universally. The logistic strategy candidate below is calibrated because its validation log loss, Brier, and ECE improved against the fixed B-003 logistic baseline.
+
+## Candidate decision and final comparison protocol
+
+The B-003 saved logistic winner models were replayed on the same 2024 events and cutoffs as B-004 to obtain paired race-level scores. Recreated B-003 validation metrics match its recorded report. Among the B-004 strategy models, select **logistic regression with Platt calibration fit on 2023** as the single candidate for the one-time final comparison. It had the strongest combined validation log loss, Brier, and calibration among the evaluated strategy configurations. Against B-003 logistic on 120 paired event/cutoff records (24 events, five cutoffs), its paired race-cluster deltas were:
+
+| Metric (candidate minus B-003) | Mean delta | Paired race bootstrap 95% CI |
+| --- | ---: | ---: |
+| Log loss | -0.1803 | [-0.3095, -0.0396] |
+| Multiclass Brier | -0.0936 | [-0.1627, -0.0208] |
+| Top-1 accuracy | +0.0167 | [-0.0167, +0.0500] |
+
+Mean 10-bin ECE was 0.1444 for the candidate and 0.1937 for B-003. Top-1's interval spans zero, so the validation does not establish an accuracy gain. The paired improvements in both proper scores and lower ECE justify a final comparison; they do not establish production readiness.
+
+Before opening the test comparison, lock it to this one candidate and the saved B-003 logistic incumbent. Fit the candidate base models on 2019–2022, fit Platt calibrators on 2023, and score 2025–2026 once. Do not tune or select cutoffs, features, models, or calibrators using those results. Report each season and the combined test set at the five fixed cutoffs using log loss and multiclass Brier as primary metrics, top-1/top-3 and 10-bin ECE as supporting metrics, and paired race-cluster bootstrap intervals (10,000 draws, seed 42). Compare only races and cutoffs with valid winner labels in both arms. No activation or publication follows from this research comparison.
 
 ## Reproduction
 
@@ -50,4 +64,4 @@ Platt calibration remains mixed. Across strategy and temporal groups, average va
 
 The OpenF1 lap timestamp semantics are documented in the [official API reference](https://openf1.org/docs/#laps). Its approximate timestamp caveat is handled by the cross-source clock checks and explicit exclusions above.
 
-**Decision:** Keep the existing baselines as references. Do not activate or publish a model. Keep 2025–2026 closed until a validation candidate and protocol are justified; current evidence does not justify that step.
+**Decision:** Temporal groups were not adopted. The strategy logistic model with 2023 Platt calibration was selected from the 2024 validation comparison and received the one-time 2025–2026 comparison documented in [B004_CANDIDATE_COMPARISON.md](B004_CANDIDATE_COMPARISON.md). Aggregate proper scores improved against B-003, but 2026 results and calibration remain uncertain. Do not activate or publish a model.
