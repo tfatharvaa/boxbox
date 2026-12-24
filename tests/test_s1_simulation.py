@@ -1,0 +1,133 @@
+import pytest
+
+from api.services.s1_simulation import PitStop, SimulationInputError, simulate_s1
+
+
+def _drivers():
+    return [
+        {
+            "driver_id": "ver", "position": 1, "completed_lap": 5,
+            "pace_lap_time_s": 90.0, "pace_sigma_s": 0.8,
+            "degradation_s_per_lap": 0.04, "tyre_age": 5,
+            "gap_to_leader_s": 0.0, "laps_behind_leader": 0,
+        },
+        {
+            "driver_id": "per", "position": 2, "completed_lap": 5,
+            "pace_lap_time_s": 90.3, "pace_sigma_s": 0.8,
+            "degradation_s_per_lap": 0.03, "tyre_age": 4,
+            "gap_to_leader_s": 1.2, "laps_behind_leader": 0,
+        },
+    ]
+
+
+def test_fixed_seed_repeats_and_changed_seed_changes_sampled_continuation():
+    first = simulate_s1(_drivers(), cutoff_lap=5, max_lap=30, seed=42, samples=1_000)
+    repeated = simulate_s1(_drivers(), cutoff_lap=5, max_lap=30, seed=42, samples=1_000)
+    different = simulate_s1(_drivers(), cutoff_lap=5, max_lap=30, seed=43, samples=1_000)
+
+    assert first == repeated
+    assert first != different
+    assert sum(row["win_probability"] for row in first["results"]) == 1.0
+    assert all(0 <= row["podium_probability"] <= 1 for row in first["results"])
+
+
+def test_seeded_scenarios_use_common_random_numbers_and_apply_explicit_pit_loss():
+    drivers = [driver | {"degradation_s_per_lap": 0.0} for driver in _drivers()]
+    baseline = simulate_s1(drivers, cutoff_lap=5, max_lap=10, seed=12, samples=500)
+    pitted = simulate_s1(
+        drivers, cutoff_lap=5, max_lap=10, seed=12, samples=500,
+        pit_plan={"ver": [PitStop(lap=7, loss_s=20.0)]},
+    )
+
+    before = baseline["results"][0]["remaining_time_distribution_s"]["p50"]
+    after = pitted["results"][0]["remaining_time_distribution_s"]["p50"]
+    assert after - before == pytest.approx(20.0)
+    assert pitted["seed"] == baseline["seed"]
+
+
+def test_linear_tyre_degradation_increases_projected_time():
+    degraded = _drivers()[0]
+    constant_pace = degraded | {"degradation_s_per_lap": 0.0}
+    degradation_result = simulate_s1([degraded], cutoff_lap=5, max_lap=10, seed=3, samples=100)
+    constant_result = simulate_s1([constant_pace], cutoff_lap=5, max_lap=10, seed=3, samples=100)
+
+    degraded_time = degradation_result["results"][0]["remaining_time_distribution_s"]["p50"]
+    constant_time = constant_result["results"][0]["remaining_time_distribution_s"]["p50"]
+    assert degraded_time > constant_time
+    assert degradation_result["results"][0]["expected_finish_position"] == 1.0
+
+
+def test_each_driver_simulates_only_the_laps_remaining_from_its_own_state():
+    driver = _drivers()[0] | {
+        "completed_lap": 4,
+        "pace_sigma_s": 0.0,
+        "degradation_s_per_lap": 0.0,
+    }
+    two_laps = simulate_s1([driver], cutoff_lap=5, max_lap=6, seed=2, samples=100)
+    three_laps = simulate_s1(
+        [driver | {"completed_lap": 3}], cutoff_lap=5, max_lap=6, seed=2, samples=100,
+    )
+
+    two_lap_time = two_laps["results"][0]["remaining_time_distribution_s"]["p50"]
+    three_lap_time = three_laps["results"][0]["remaining_time_distribution_s"]["p50"]
+    assert three_lap_time - two_lap_time == pytest.approx(90.0)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"pace_lap_time_s": None},
+    {"pace_sigma_s": float("nan")},
+    {"degradation_s_per_lap": -0.1},
+    {"completed_lap": 31},
+    {"tyre_age": None},
+    {"gap_to_leader_s": None},
+    {"laps_behind_leader": None},
+])
+def test_missing_or_invalid_cutoff_inputs_are_rejected(overrides):
+    driver = _drivers()[0] | overrides
+    with pytest.raises(SimulationInputError):
+        simulate_s1([driver], cutoff_lap=5, max_lap=30, seed=1, samples=100)
+
+
+def test_pit_plan_requires_future_laps_and_an_explicit_positive_loss():
+    with pytest.raises(SimulationInputError, match="ordered after the cutoff"):
+        simulate_s1(
+            _drivers(), cutoff_lap=5, max_lap=10, seed=1, samples=100,
+            pit_plan={"ver": [PitStop(lap=5, loss_s=20.0)]},
+        )
+    with pytest.raises(SimulationInputError, match="positive explicit loss"):
+        simulate_s1(
+            _drivers(), cutoff_lap=5, max_lap=10, seed=1, samples=100,
+            pit_plan={"ver": [PitStop(lap=7, loss_s=0.0)]},
+        )
+
+
+def test_compound_change_requires_and_uses_explicit_cutoff_safe_profile():
+    driver = _drivers()[0] | {"compound": "MEDIUM"}
+    with pytest.raises(SimulationInputError, match="explicit pace and degradation"):
+        simulate_s1(
+            [driver], cutoff_lap=5, max_lap=10, seed=1, samples=100,
+            pit_plan={"ver": [PitStop(lap=7, loss_s=20.0, compound="HARD")]},
+        )
+    changed = simulate_s1(
+        [driver], cutoff_lap=5, max_lap=10, seed=1, samples=100,
+        pit_plan={"ver": [PitStop(
+            lap=7, loss_s=20.0, compound="HARD",
+            pace_delta_s=0.3, degradation_s_per_lap=0.02,
+        )]},
+    )
+    baseline = simulate_s1(
+        [driver], cutoff_lap=5, max_lap=10, seed=1, samples=100,
+    )
+    assert changed["results"][0]["remaining_time_distribution_s"]["p50"] > (
+        baseline["results"][0]["remaining_time_distribution_s"]["p50"]
+    )
+
+
+def test_sample_count_is_bounded_and_driver_ids_must_be_unique():
+    with pytest.raises(SimulationInputError, match="between 100 and 10000"):
+        simulate_s1(_drivers(), cutoff_lap=5, max_lap=10, seed=1, samples=10)
+    duplicate = _drivers()[1]
+    with pytest.raises(SimulationInputError, match="unique"):
+        simulate_s1([duplicate, duplicate], cutoff_lap=5, max_lap=10, seed=1, samples=100)
+    with pytest.raises(SimulationInputError, match="seed must be"):
+        simulate_s1(_drivers(), cutoff_lap=5, max_lap=10, seed=-1, samples=100)
