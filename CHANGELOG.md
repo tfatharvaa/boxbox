@@ -11,6 +11,7 @@
 - Added verified lap-cutoff clock bridges for observed weather and race-control features, with per-event/per-lap rejection of misaligned timestamps. Expanded B-004 to seven feature groups and paired race-cluster ablation intervals; weather and race-control gains were mixed, so no temporal feature group is adopted. The validation evaluator continues to exclude test seasons.
 - Selected the B-004 strategy logistic model with 2023 Platt calibration on paired 2024 validation evidence, then ran one locked comparison against the saved B-003 logistic baseline on 2025–2026. Combined paired race-cluster intervals favor the candidate on log loss and multiclass Brier; 2026 uncertainty and weaker calibration prevent model activation or publication.
 
+- Added a local B-005 candidate export workflow with per-cutoff bundles, serialization parity checks, resource measurements, and a model-card draft. Artifacts remain ignored and are not activated or released.
 ## Unreleased
 
 - Added the v2 roadmap, stage gates, engineering specifications, contribution workflow, and Stage 0 inventory.
