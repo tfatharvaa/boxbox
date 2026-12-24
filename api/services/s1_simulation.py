@@ -266,56 +266,155 @@ def simulate_s1(
     }
 
 
-def _driver_profile(history: list[dict[str, Any]], driver: dict[str, Any]) -> dict[str, Any]:
-    """Estimate race pace parameters from same-stint, pre-cutoff clean laps."""
-    current_stint = driver.get("stint_number")
-    rows = [row for row in history if int(row["lap_number"]) <= int(driver["completed_lap"])]
-    if current_stint is not None:
-        same_stint = [row for row in rows if row.get("stint_number") == current_stint]
-        if same_stint:
-            rows = same_stint
-    clean_rows = []
+def _clean_laps(rows: list[dict[str, Any]], cutoff_lap: int) -> list[dict[str, Any]]:
+    clean = []
     for row in rows:
+        if int(row["lap_number"]) > cutoff_lap:
+            continue
         lap_time = _number_or_none(row.get("lap_time"))
         pit_count = _number_or_none(row.get("pit_stop_count_on_lap"))
-        track_status = row.get("track_status_code")
-        status_text = "" if track_status is None else str(track_status).strip().lower()
-        clear_or_unavailable_status = status_text in {"", "none", "nan", "<na>", "1", "1.0"}
-        if _number_or_none(row.get("tyre_age")) is None:
-            row = row | {"tyre_age": None}
+        status = row.get("track_status_code")
+        status_text = "" if status is None else str(status).strip().lower()
         if (
             lap_time is not None
             and (pit_count is None or pit_count == 0)
-            and clear_or_unavailable_status
+            and status_text in {"", "none", "nan", "<na>", "1", "1.0"}
         ):
-            clean_rows.append(row | {"lap_time": lap_time})
-    rows = clean_rows
-    rows = sorted(rows, key=lambda row: int(row["lap_number"]))[-8:]
-    if len(rows) < 2:
-        raise SimulationInputError(
-            f"{driver['driver_id']} needs at least two clean same-stint laps for S1 pace"
-        )
-    lap_times = np.asarray([float(row["lap_time"]) for row in rows], dtype=np.float64)
-    pace = float(np.median(lap_times[-4:]))
+            clean.append(row | {"lap_time": lap_time})
+    return sorted(clean, key=lambda row: int(row["lap_number"]))
+
+
+def _stint_groups(rows: list[dict[str, Any]]) -> dict[tuple[Any, str | None], list[dict[str, Any]]]:
+    groups: dict[tuple[Any, str | None], list[dict[str, Any]]] = {}
+    for row in rows:
+        stint = _number_or_none(row.get("stint_number"))
+        compound = row.get("compound")
+        groups.setdefault((stint, compound), []).append(row)
+    return groups
+
+
+def _robust_stint_fit(rows: list[dict[str, Any]]) -> tuple[float, np.ndarray] | None:
+    if len(rows) < 3:
+        return None
     ages = np.asarray([
-        _number_or_none(row.get("tyre_age")) if _number_or_none(row.get("tyre_age")) is not None
+        _number_or_none(row.get("tyre_age"))
+        if _number_or_none(row.get("tyre_age")) is not None
         else float(row["lap_number"] - rows[0]["lap_number"] + 1)
         for row in rows
     ], dtype=np.float64)
-    if len(rows) >= 3 and np.ptp(ages) > 0:
-        slope, intercept = np.polyfit(ages, lap_times, 1)
-        degradation = float(np.clip(slope, 0.0, 0.15))
-        residuals = lap_times - (intercept + slope * ages)
-        sigma = float(np.std(residuals, ddof=1))
+    times = np.asarray([float(row["lap_time"]) for row in rows], dtype=np.float64)
+    deltas = ages[None, :] - ages[:, None]
+    time_deltas = times[None, :] - times[:, None]
+    mask = deltas > 0
+    pairwise = time_deltas[mask] / deltas[mask]
+    if not len(pairwise):
+        return None
+    slope = float(np.median(pairwise))
+    intercept = float(np.median(times - slope * ages))
+    residuals = times - (intercept + slope * ages)
+    center = float(np.median(residuals))
+    return slope, residuals
+
+
+def _driver_profile(
+    history: list[dict[str, Any]],
+    driver: dict[str, Any],
+    race_histories: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Estimate parameters from same-stint laps; use only cutoff-era priors."""
+    current_stint = _number_or_none(driver.get("stint_number"))
+    current_compound = driver.get("compound")
+    driver_laps = _clean_laps(history, int(driver["completed_lap"]))
+    current_rows = [
+        row for row in driver_laps
+        if current_stint is None or _number_or_none(row.get("stint_number")) == current_stint
+    ]
+    if not current_rows and current_stint is not None:
+        # A missing stint number is common in older source rows; use the newest
+        # compound segment only when it matches the observed current compound.
+        same_compound = [row for row in driver_laps if row.get("compound") == current_compound]
+        if same_compound:
+            newest_lap = max(int(row["lap_number"]) for row in same_compound)
+            current_rows = [row for row in same_compound if int(row["lap_number"]) == newest_lap]
+    if not current_rows:
+        raise SimulationInputError(
+            f"{driver['driver_id']} has no clean current-stint lap for S1 pace"
+        )
+
+    same_stint_fit = _robust_stint_fit(current_rows)
+    if same_stint_fit is not None:
+        raw_slope, _ = same_stint_fit
+        degradation = float(np.clip(raw_slope, 0.0, 0.15))
+        degradation_source = "current_stint"
     else:
-        degradation = 0.0
-        sigma = float(np.std(lap_times, ddof=1))
+        race_rows = _clean_laps(race_histories or [], int(driver["completed_lap"]))
+        compound_stints: dict[tuple[str, str, Any], list[dict[str, Any]]] = {}
+        for row in race_rows:
+            compound = row.get("compound")
+            if not compound or compound == current_compound:
+                key = (
+                    str(row.get("driver_id")),
+                    str(compound),
+                    _number_or_none(row.get("stint_number")),
+                )
+                compound_stints.setdefault(key, []).append(row)
+        prior_slopes = []
+        for rows in compound_stints.values():
+            fit = _robust_stint_fit(rows)
+            if fit is not None:
+                prior_slopes.append(float(np.clip(fit[0], 0.0, 0.15)))
+        if len(prior_slopes) < 3:
+            raise SimulationInputError(
+                f"{driver['driver_id']} has insufficient cutoff-era tyre degradation evidence"
+            )
+        degradation = float(np.median(prior_slopes))
+        degradation_source = "same_race_compound_stints"
+
+    ages = np.asarray([
+        _number_or_none(row.get("tyre_age"))
+        if _number_or_none(row.get("tyre_age")) is not None
+        else float(row["lap_number"] - current_rows[0]["lap_number"] + 1)
+        for row in current_rows
+    ], dtype=np.float64)
+    lap_times = np.asarray([float(row["lap_time"]) for row in current_rows], dtype=np.float64)
+    current_age = _number_or_none(driver.get("tyre_age"))
+    if current_age is None:
+        current_age = float(ages[-1])
+    recent = np.arange(max(0, len(current_rows) - 4), len(current_rows))
+    pace = float(np.median(
+        lap_times[recent] + degradation * (current_age - ages[recent])
+    ))
+
+    if same_stint_fit is not None and len(current_rows) >= 3:
+        residuals = same_stint_fit[1]
+        sigma_source = "current_stint_residuals"
+    else:
+        by_stint = _stint_groups(driver_laps)
+        prior_residuals = []
+        for (stint, compound), rows in by_stint.items():
+            if stint == current_stint and compound == current_compound:
+                continue
+            fit = _robust_stint_fit(rows)
+            if fit is not None:
+                prior_residuals.extend(fit[1].tolist())
+        if len(prior_residuals) < 2:
+            raise SimulationInputError(
+                f"{driver['driver_id']} has insufficient cutoff-era pace variation evidence"
+            )
+        residuals = np.asarray(prior_residuals, dtype=np.float64)
+        sigma_source = "same_driver_prior_stints"
+    center = float(np.median(residuals))
+    sigma = float(1.4826 * np.median(np.abs(residuals - center)))
+    if sigma == 0.0:
+        sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
     return {
         "pace_lap_time_s": pace,
         "pace_sigma_s": sigma,
         "degradation_s_per_lap": degradation,
-        "observations": len(rows),
-        "compound": driver.get("compound"),
+        "observations": len(current_rows),
+        "compound": current_compound,
+        "degradation_source": degradation_source,
+        "pace_variation_source": sigma_source,
     }
 
 
@@ -352,7 +451,16 @@ def simulate_replay_s1(
 
     profiles = []
     for driver in snapshot["drivers"]:
-        profile = _driver_profile(history_by_driver.get(driver["driver_id"], []), driver)
+        completed_lap = int(driver["completed_lap"])
+        laps_behind = _number_or_none(driver.get("laps_behind_leader"))
+        if laps_behind is None or lap - completed_lap > int(laps_behind):
+            raise SimulationInputError(
+                f"{driver['driver_id']} state is behind the cutoff beyond its reported lap deficit; "
+                "retirement or timing gap cannot be resolved"
+            )
+        profile = _driver_profile(
+            history_by_driver.get(driver["driver_id"], []), driver, rows
+        )
         profiles.append({
             **driver,
             **profile,
@@ -371,9 +479,24 @@ def simulate_replay_s1(
         "event": event,
         "event_id": snapshot["event_id"],
         "dataset_version": version,
-        "model_version": "s1-linear-pace-tyre-v1",
+        "model_version": "s1-linear-pace-tyre-v2",
         "pace_profile_observations": {
             driver["driver_id"]: driver["observations"] for driver in profiles
         },
+        "profile_sources": {
+            driver["driver_id"]: {
+                "degradation": driver["degradation_source"],
+                "pace_variation": driver["pace_variation_source"],
+            }
+            for driver in profiles
+        },
     })
+    if any(row["degradation_source"] != "current_stint" for row in profiles):
+        result["assumptions"].append(
+            "Thin current-stint degradation profiles use robust slopes from other same-compound stints already observed in this race."
+        )
+    if any(row["pace_variation_source"] != "current_stint_residuals" for row in profiles):
+        result["assumptions"].append(
+            "Thin current-stint pace variation uses this driver's residuals from earlier same-race stints."
+        )
     return result
