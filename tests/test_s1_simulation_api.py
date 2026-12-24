@@ -73,7 +73,7 @@ def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkey
     assert response.status_code == 200
     payload = response.json()
     assert payload["dataset_version"] == "race-lap-state-v6-fixture"
-    assert payload["model_version"] == "s1-linear-pace-tyre-v1"
+    assert payload["model_version"] == "s1-linear-pace-tyre-v2"
     assert payload["pace_profile_observations"] == {"ver": 5, "per": 5}
     assert sum(row["win_probability"] for row in payload["results"]) == 1.0
 
@@ -87,7 +87,7 @@ def test_s1_api_rejects_insufficient_history_without_fabricating_a_profile(monke
     })
 
     assert response.status_code == 422
-    assert "two clean same-stint laps" in response.json()["detail"]
+    assert "insufficient cutoff-era tyre degradation evidence" in response.json()["detail"]
 
 
 def test_s1_api_bounds_sample_count_before_allocating_simulation():
