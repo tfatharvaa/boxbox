@@ -188,7 +188,7 @@ def evaluate(
         "cutoff_lap": cutoff,
         "samples": samples,
         "seed": seed,
-        "model_version": "s1-linear-pace-tyre-v3",
+        "model_version": "s1-linear-pace-tyre-v4-sigma-floor",
         "pit_loss_prior_s": pit_loss,
         "pit_loss_training_stops": train_stop_count,
         "policy": {
