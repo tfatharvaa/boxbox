@@ -39,27 +39,31 @@ def _install(monkeypatch, tmp_path, lap_count=5):
     dataset = tmp_path / "lap-state"
     _write_laps(dataset, lap_count)
     monkeypatch.setattr(s1_simulation, "_lap_dataset", lambda: (dataset, "race-lap-state-v6-fixture"))
-    monkeypatch.setattr(s1_simulation, "get_replay_state", lambda year, event, lap, round_number: {
-        "year": year,
+    snapshot = {
+        "year": 2024,
         "round": 1,
-        "event": event,
+        "event": "Bahrain Grand Prix",
         "event_id": "2024-01",
-        "lap": lap,
+        "lap": 5,
         "max_lap": 8,
         "dataset_version": "race-lap-state-v6-fixture",
+        "events": [],
+        "event_data_available": False,
         "drivers": [
             {
-                "driver_id": "ver", "position": 1, "completed_lap": lap,
-                "compound": "MEDIUM", "tyre_age": lap, "stint_number": 1,
+                "driver_id": "ver", "driver_number": 1, "position": 1, "completed_lap": 5,
+                "compound": "MEDIUM", "tyre_age": 5, "stint_number": 1,
                 "gap_to_leader_s": 0.0, "laps_behind_leader": 0,
             },
             {
-                "driver_id": "per", "position": 2, "completed_lap": lap,
-                "compound": "MEDIUM", "tyre_age": lap, "stint_number": 1,
+                "driver_id": "per", "driver_number": 11, "position": 2, "completed_lap": 5,
+                "compound": "MEDIUM", "tyre_age": 5, "stint_number": 1,
                 "gap_to_leader_s": 1.2, "laps_behind_leader": 0,
             },
         ],
-    })
+    }
+    monkeypatch.setattr(s1_simulation, "get_replay_state", lambda year, event, lap, round_number: snapshot)
+    return snapshot
 
 
 def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkeypatch, tmp_path):
@@ -73,9 +77,78 @@ def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkey
     assert response.status_code == 200
     payload = response.json()
     assert payload["dataset_version"] == "race-lap-state-v6-fixture"
-    assert payload["model_version"] == "s1-linear-pace-tyre-v2"
+    assert payload["model_version"] == "s1-linear-pace-tyre-v3"
     assert payload["pace_profile_observations"] == {"ver": 5, "per": 5}
+    assert payload["excluded_drivers"] == []
     assert sum(row["win_probability"] for row in payload["results"]) == 1.0
+
+
+def test_s1_excludes_only_explicitly_withdrawn_driver_before_profile_validation(monkeypatch, tmp_path):
+    snapshot = _install(monkeypatch, tmp_path)
+    snapshot["drivers"][1]["completed_lap"] = 2
+    snapshot["events"] = [{
+        "kind": "race_control", "lap": 3, "driver_number": 11,
+        "message": "CAR 11 (PER) WITHDRAWN - GRID CLOSED UP",
+        "source": "test", "source_type": "observed_session",
+        "source_time_kind": "utc_timestamp", "source_timestamp": "2024-03-02T14:00:00Z",
+    }]
+
+    response = client.post("/simulate/s1", json={
+        "year": 2024, "event": "Bahrain Grand Prix", "lap": 5,
+        "seed": 7, "samples": 100,
+    })
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [row["driver_id"] for row in payload["results"]] == ["ver"]
+    assert payload["excluded_drivers"] == [{
+        "driver_id": "per", "driver_number": 11,
+        "status": "retired_before_cutoff",
+        "evidence": {
+            "lap": 3, "message": "CAR 11 (PER) WITHDRAWN - GRID CLOSED UP",
+            "source": "test", "source_timestamp": "2024-03-02T14:00:00Z",
+            "source_time_kind": "utc_timestamp",
+        },
+    }]
+
+
+def test_s1_does_not_treat_stopped_message_as_retirement(monkeypatch, tmp_path):
+    snapshot = _install(monkeypatch, tmp_path)
+    snapshot["drivers"][1]["completed_lap"] = 2
+    snapshot["events"] = [{
+        "kind": "race_control", "lap": 3, "driver_number": 11,
+        "message": "CAR 11 (PER) STOPPED AT TURN 10",
+        "source": "test", "source_type": "observed_session",
+        "source_time_kind": "utc_timestamp",
+    }]
+
+    response = client.post("/simulate/s1", json={
+        "year": 2024, "event": "Bahrain Grand Prix", "lap": 5,
+        "seed": 7, "samples": 100,
+    })
+
+    assert response.status_code == 422
+    assert "retirement or timing gap cannot be resolved" in response.json()["detail"]
+
+
+def test_s1_does_not_exclude_when_race_driver_number_is_ambiguous(monkeypatch, tmp_path):
+    snapshot = _install(monkeypatch, tmp_path)
+    snapshot["drivers"][0]["driver_number"] = 11
+    snapshot["drivers"][1]["completed_lap"] = 2
+    snapshot["events"] = [{
+        "kind": "race_control", "lap": 3, "driver_number": 11,
+        "message": "CAR 11 (PER) WITHDRAWN - GRID CLOSED UP",
+        "source": "test", "source_type": "observed_session",
+        "source_time_kind": "utc_timestamp",
+    }]
+
+    response = client.post("/simulate/s1", json={
+        "year": 2024, "event": "Bahrain Grand Prix", "lap": 5,
+        "seed": 7, "samples": 100,
+    })
+
+    assert response.status_code == 422
+    assert "retirement or timing gap cannot be resolved" in response.json()["detail"]
 
 
 def test_s1_api_rejects_insufficient_history_without_fabricating_a_profile(monkeypatch, tmp_path):
