@@ -5,7 +5,7 @@
 **Status:** Complete
 **Branch:** `research/b-001-ingestion-coverage`
 **Tracking:** [Stage B issue #2](https://github.com/tfatharvaa/boxbox/issues/2)
-**Review:** [PR #5](https://github.com/tfatharvaa/boxbox/pull/5), open; GitHub Actions run 3 passed all Python and frontend jobs on Linux, macOS and Windows.
+**Review:** [PR #5](https://github.com/tfatharvaa/boxbox/pull/5) merged; GitHub Actions run 3 passed all Python and frontend jobs on Linux, macOS and Windows.
 
 ### Scope and source
 
@@ -65,7 +65,7 @@ The source dump provides race results, driver identity, lap time, lap position, 
 
 `scripts/data/build_analytical_dataset.py` derives an immutable dataset version from source partition hashes and transformation/schema revisions, writes results, laps, and lap-cutoff snapshots to Parquet, and exposes DuckDB views. Snapshots use lap observations through cutoffs 5, 10, 15, 20, and 25; final winner is kept as a separate label.
 
-The local build produced version `race-parquet-v1-17deb502df59f2af`: 175 events, 3,544 result rows, 193,676 lap rows, and 17,290 snapshots. Rebuilding into a separate version directory produced the same version and identical SHA-256 hashes for all three Parquet files. DuckDB returned 2019–2026 result counts matching the B-001 coverage totals. The full local Python suite passed (23 tests); the focused snapshot suite checks that later laps and final outcomes cannot change cutoff features, and an end-to-end fixture rebuild checks reproducible hashes and DuckDB queries. GitHub Actions run 6 passed all Python and frontend jobs on Linux, macOS, and Windows. [PR #7](https://github.com/tfatharvaa/boxbox/pull/7) is open, stacked on [B-001 PR #5](https://github.com/tfatharvaa/boxbox/pull/5).
+The local build produced version `race-parquet-v1-17deb502df59f2af`: 175 events, 3,544 result rows, 193,676 lap rows, and 17,290 snapshots. Rebuilding into a separate version directory produced the same version and identical SHA-256 hashes for all three Parquet files. DuckDB returned 2019–2026 result counts matching the B-001 coverage totals. The full local Python suite passed (23 tests); the focused snapshot suite checks that later laps and final outcomes cannot change cutoff features, and an end-to-end fixture rebuild checks reproducible hashes and DuckDB queries. GitHub Actions run 6 passed all Python and frontend jobs on Linux, macOS, and Windows. [PR #7](https://github.com/tfatharvaa/boxbox/pull/7) merged; all six CI jobs passed.
 
 Rebuild command: `python scripts/data/build_analytical_dataset.py --raw-root data/raw/race_sessions --versions-root data/versions --cutoffs 5 10 15 20 25`. The real dataset and DuckDB file remain under ignored `data/`. The B-001 source omits sectors, tyres, pits, and race-control; B-003 supplements tyre stints.
 
@@ -74,7 +74,7 @@ Rebuild command: `python scripts/data/build_analytical_dataset.py --raw-root dat
 **Status:** Complete
 **Branch:** `research/b-003-initial-models`
 **Tracking:** [Stage B issue #8](https://github.com/tfatharvaa/boxbox/issues/8)
-**Review:** [PR #9](https://github.com/tfatharvaa/boxbox/pull/9) is open, stacked on B-002 PR #7; CI for the tyre-source supplement is pending.
+**Review:** [PR #9](https://github.com/tfatharvaa/boxbox/pull/9) merged; CI passed on Linux, macOS and Windows.
 
 Command: `python scripts/models/train_stage_b_models.py --dataset-dir data/versions/race-parquet-v1-17deb502df59f2af --output-dir data/experiments/b003 --cutoffs 5 10 15 20 25`.
 
@@ -93,4 +93,7 @@ The older lap 5/10/15/20/25 interim snapshots also support a separate checkpoint
 All initial B-003 objectives now have baseline evidence; no model is adopted. The full local test suite and cross-platform CI results are recorded after the supplement is pushed. Trained model artifacts, source files, and experiment outputs remain local and ignored. B-004 should compare richer model families and investigate calibration, but should not promote these initial baselines.
 
 
-Base models fit 2019–2022, Platt calibration fits 2023, and validation scores 2024. Before opening 2025–2026, the saved B-003 logistic baseline was replayed on 2024 and the B-004 strategy logistic model with 2023 Platt calibration was selected for one final comparison. On 47 paired test races across five cutoffs, candidate-minus-incumbent mean log loss was -0.129 (95% CI -0.217 to -0.036), multiclass Brier -0.057 (-0.106 to -0.008), and top-1 +0.017 (-0.017 to +0.055). Per-season results differ: 2025 proper-score intervals favor the candidate; 2026 intervals include zero and candidate ECE is higher. Weather/race-control ablations remain unadopted. No model is activated or published. LightGBM and CatBoost remain unavailable locally. The fixed final comparison and validation candidate-selection evidence are in [B-004 candidate report](../research/B004_CANDIDATE_COMPARISON.md) and [temporal ablation record](../research/B004_TEMPORAL_ABLATIONS.md); [PR #13](https://github.com/tfatharvaa/boxbox/pull/13) and [issue #12](https://github.com/tfatharvaa/boxbox/issues/12) remain open.
+Base models fit 2019–2022, Platt calibration fits 2023, and validation scores 2024. Before opening 2025–2026, the saved B-003 logistic baseline was replayed on 2024 and the B-004 strategy logistic model with 2023 Platt calibration was selected for one final comparison. On 47 paired test races across five cutoffs, candidate-minus-incumbent mean log loss was -0.129 (95% CI -0.217 to -0.036), multiclass Brier -0.057 (-0.106 to -0.008), and top-1 +0.017 (-0.017 to +0.055). Per-season results differ: 2025 proper-score intervals favor the candidate; 2026 intervals include zero and candidate ECE is higher. Weather/race-control ablations remain unadopted. No model is activated or published. LightGBM and CatBoost remain unavailable locally. The fixed final comparison and validation candidate-selection evidence are in [B-004 candidate report](../research/B004_CANDIDATE_COMPARISON.md) and [temporal ablation record](../research/B004_TEMPORAL_ABLATIONS.md); [PR #15](https://github.com/tfatharvaa/boxbox/pull/15) is merged and [issue #12](https://github.com/tfatharvaa/boxbox/issues/12) is complete.
+
+
+B-005 exports the selected B-004 logistic candidate with per-cutoff 2023 Platt calibrators into ignored local artifacts. Re-loaded bundles matched in-memory raw logits and calibrated probabilities exactly on 256 validation rows per cutoff. The five bundles total 12,938 bytes; fit/calibration took 0.029 seconds, race-field inference p50/p95 was 0.392/0.420 ms, and process RSS was 236 MB on the local Apple Silicon machine. A model-card draft remains local. No candidate is activated or released; operator approval remains required. See [B-005 export and parity evidence](../research/B005_CANDIDATE_EXPORT.md).
