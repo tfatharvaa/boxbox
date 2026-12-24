@@ -71,6 +71,8 @@ export default function ReplayPage() {
   useEffect(() => {
     if (!selectedRace) return;
     const controller = new AbortController();
+    // Fetch lifecycle is an external synchronization; expose loading while the request is pending.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setStateStatus("loading");
     setSnapshot(null);
     getReplayState(selectedRace, lap, controller.signal)
@@ -89,6 +91,7 @@ export default function ReplayPage() {
   useEffect(() => {
     if (!selectedRace) return;
     let active = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setForecastStatus("loading");
     setForecastRows([]);
     predictEnsemble(selectedRace.year, selectedRace.event)
@@ -108,14 +111,14 @@ export default function ReplayPage() {
   useEffect(() => {
     if (!playing || !selectedRace) return;
     const timer = window.setInterval(() => {
-      setLap((current) => Math.min(current + 1, selectedRace.max_lap));
+      if (lap >= selectedRace.max_lap) {
+        setPlaying(false);
+        return;
+      }
+      setLap(lap + 1);
     }, 900);
     return () => window.clearInterval(timer);
-  }, [playing, selectedRace]);
-
-  useEffect(() => {
-    if (selectedRace && lap >= selectedRace.max_lap) setPlaying(false);
-  }, [lap, selectedRace]);
+  }, [playing, selectedRace, lap]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
