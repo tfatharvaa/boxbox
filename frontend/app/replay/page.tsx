@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { getReplayRaces, getReplayState, predictEnsemble } from "@/lib/api";
+import { formatDriverName } from "@/lib/predictionHelpers";
 import type {
   EnsembleSummaryRow,
   ReplayRace,
@@ -17,6 +18,16 @@ function seconds(value: number | null): string {
 
 function gap(value: number | null): string {
   return value === null ? "Unavailable" : value === 0 ? "Leader" : `+${value.toFixed(3)} s`;
+}
+
+function replayDriverName(driverId: string): string {
+  const normalized = driverId.toUpperCase();
+  const knownName = formatDriverName(normalized);
+  if (knownName !== normalized) return knownName;
+  return driverId
+    .split(/[_\s-]+/)
+    .map((part) => part ? `${part[0].toUpperCase()}${part.slice(1)}` : "")
+    .join(" ");
 }
 
 export default function ReplayPage() {
@@ -223,7 +234,7 @@ export default function ReplayPage() {
                     <div key={driver.driver_id} role="listitem" className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 sm:px-5">
                       <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-sm font-bold">{driver.position ?? index + 1}</span>
                       <div className="min-w-0">
-                        <p className="truncate font-semibold">{driver.driver_id.toUpperCase()} <span className="font-normal text-slate-400">{driver.driver_number === null ? "" : `#${driver.driver_number}`}</span></p>
+                        <p className="truncate font-semibold">{replayDriverName(driver.driver_id)} <span className="font-normal text-slate-400">{driver.driver_number === null ? "" : `#${driver.driver_number}`}</span></p>
                         <p className="text-xs text-slate-400">Completed lap {driver.completed_lap} · {gap(driver.gap_to_leader_s)}</p>
                       </div>
                       <p className="text-right text-xs text-slate-300">{driver.compound ?? "Tyre unavailable"}{driver.tyre_age === null ? "" : ` · ${driver.tyre_age} laps`}</p>
@@ -288,7 +299,7 @@ export default function ReplayPage() {
                     {snapshot.drivers.map((driver, index) => (
                       <tr key={driver.driver_id}>
                         <td className="px-4 py-3">{driver.position ?? index + 1}</td>
-                        <th scope="row" className="px-4 py-3 font-semibold">{driver.driver_id.toUpperCase()}</th>
+                        <th scope="row" className="px-4 py-3 font-semibold">{replayDriverName(driver.driver_id)}</th>
                         <td className="px-4 py-3">{driver.completed_lap}</td>
                         <td className="px-4 py-3">{seconds(driver.lap_time_s)}</td>
                         <td className="px-4 py-3">{gap(driver.gap_to_leader_s)}</td>
