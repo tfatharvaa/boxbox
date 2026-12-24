@@ -1,5 +1,6 @@
 from collections import Counter
 from functools import lru_cache
+import hashlib
 from pathlib import Path
 import joblib
 import pandas as pd
@@ -79,6 +80,25 @@ def load_model(model_name: str, lap: int):
     return model, model_path.name
 
 
+@lru_cache(maxsize=128)
+def _cached_artifact_hash(path: str, modified_ns: int, size: int) -> str:
+    del modified_ns, size
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as artifact:
+        for block in iter(lambda: artifact.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def model_artifact_version(model_name: str, lap: int, filename: str) -> str | None:
+    path = get_model_dir(model_name, lap) / filename
+    try:
+        metadata = path.stat()
+        return f"sha256:{_cached_artifact_hash(str(path), metadata.st_mtime_ns, metadata.st_size)}"
+    except OSError:
+        return None
+
+
 def get_available_races():
     df = load_dataset(10)
     races = (
@@ -98,6 +118,7 @@ def predict_one_model_one_checkpoint(model_name: str, lap: int, year: int, event
         return None
 
     model, model_file = load_model(model_name, lap)
+    model_version = model_artifact_version(model_name, lap, model_file)
 
     X = race_df[FEATURE_COLS].copy()
     probs = model.predict_proba(X)[:, 1]
@@ -136,6 +157,7 @@ def predict_one_model_one_checkpoint(model_name: str, lap: int, year: int, event
         "model": model_name,
         "lap": lap,
         "model_file": model_file,
+        "model_version": model_version,
         "predicted_winner": predicted["driver"],
         "predicted_driver_number": int(predicted["driver_number"]) if pd.notna(predicted["driver_number"]) else None,
         "predicted_win_probability": float(predicted["pred_proba"]),
@@ -180,6 +202,7 @@ def run_ensemble_prediction(year: int, event: str):
                 "model": MODEL_LABELS[r["model"]],
                 "predicted_winner": r["predicted_winner"],
                 "win_probability": round(r["predicted_win_probability"], 4),
+                "model_version": r.get("model_version"),
                 "actual_winner": r["actual_winner"],
                 "actual_rank": r["actual_rank"],
             }
@@ -258,6 +281,7 @@ def run_single_model_prediction(year: int, event: str, selected_model: str):
                 "lap": r["lap"],
                 "predicted_winner": r["predicted_winner"],
                 "win_probability": round(r["predicted_win_probability"], 4),
+                "model_version": r.get("model_version"),
                 "actual_winner": r["actual_winner"],
                 "actual_rank": r["actual_rank"],
             }

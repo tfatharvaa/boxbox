@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import hashlib
 
 from api import main
 from api.services import predictor
@@ -149,3 +150,29 @@ def test_checkpoint_uses_only_its_snapshot_and_serving_features(monkeypatch):
     result = predictor.predict_one_model_one_checkpoint("logreg", 5, 2023, "Bahrain Grand Prix")
     assert result["predicted_winner"] == "VER"
     assert result["driver_probabilities"] == {"VER": 0.65, "PER": 0.2}
+
+
+def test_checkpoint_exposes_hash_of_the_loaded_model_artifact(monkeypatch, tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    artifact = tmp_path / "model.pkl"
+    artifact.write_bytes(b"immutable model artifact fixture")
+    rows = pd.DataFrame([
+        dict.fromkeys(predictor.FEATURE_COLS, 1) | {
+            "year": 2023, "event_name": "Bahrain Grand Prix",
+            "driver": "VER", "driver_number": 1, "is_winner": 1,
+        },
+    ])
+
+    class Model:
+        def predict_proba(self, features):
+            return np.array([[0.2, 0.8]])
+
+    monkeypatch.setattr(predictor, "load_dataset", lambda lap: rows)
+    monkeypatch.setattr(predictor, "load_model", lambda *args: (Model(), "model.pkl"))
+    monkeypatch.setattr(predictor, "get_model_dir", lambda *args: tmp_path)
+
+    result = predictor.predict_one_model_one_checkpoint("logreg", 5, 2023, "Bahrain Grand Prix")
+
+    assert result["model_version"] == f"sha256:{hashlib.sha256(artifact.read_bytes()).hexdigest()}"
