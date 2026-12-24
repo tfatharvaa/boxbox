@@ -202,6 +202,8 @@ def test_thin_current_stint_uses_only_same_race_compound_and_driver_history():
     assert profile["degradation_s_per_lap"] == pytest.approx(0.04)
     assert profile["degradation_source"] == "same_race_compound_stints"
     assert profile["pace_variation_source"] == "same_driver_prior_stints"
+    assert profile["pace_sigma_s"] == pytest.approx(0.75)
+    assert profile["pace_sigma_floor_applied"] is True
 
 
 @pytest.mark.parametrize("overrides", [
