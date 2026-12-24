@@ -59,7 +59,7 @@ def _explicit_retirement_evidence(
         if int(driver_number) != message_number:
             continue
         completed_lap = _number_or_none(driver.get("completed_lap"))
-        if completed_lap is not None and completed_lap > event_lap:
+        if completed_lap is not None and completed_lap >= event_lap:
             continue
         return {
             "lap": int(event_lap),
