@@ -23,6 +23,16 @@ class SimulationInputError(ValueError):
     """The selected cutoff does not contain enough supported inputs."""
 
 
+def _number_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if np.isfinite(result) else None
+
+
 @dataclass(frozen=True)
 class PitStop:
     lap: int
@@ -259,13 +269,22 @@ def _driver_profile(history: list[dict[str, Any]], driver: dict[str, Any]) -> di
         same_stint = [row for row in rows if row.get("stint_number") == current_stint]
         if same_stint:
             rows = same_stint
-    rows = [
-        row for row in rows
-        if row.get("lap_time") is not None
-        and np.isfinite(float(row["lap_time"]))
-        and not (row.get("pit_stop_count_on_lap") or 0)
-        and (row.get("track_status_code") in (None, "", "1", 1, 1.0))
-    ]
+    clean_rows = []
+    for row in rows:
+        lap_time = _number_or_none(row.get("lap_time"))
+        pit_count = _number_or_none(row.get("pit_stop_count_on_lap"))
+        track_status = row.get("track_status_code")
+        status_text = "" if track_status is None else str(track_status).strip().lower()
+        clear_or_unavailable_status = status_text in {"", "none", "nan", "<na>", "1", "1.0"}
+        if _number_or_none(row.get("tyre_age")) is None:
+            row = row | {"tyre_age": None}
+        if (
+            lap_time is not None
+            and (pit_count is None or pit_count == 0)
+            and clear_or_unavailable_status
+        ):
+            clean_rows.append(row | {"lap_time": lap_time})
+    rows = clean_rows
     rows = sorted(rows, key=lambda row: int(row["lap_number"]))[-8:]
     if len(rows) < 2:
         raise SimulationInputError(
@@ -274,7 +293,7 @@ def _driver_profile(history: list[dict[str, Any]], driver: dict[str, Any]) -> di
     lap_times = np.asarray([float(row["lap_time"]) for row in rows], dtype=np.float64)
     pace = float(np.median(lap_times[-4:]))
     ages = np.asarray([
-        float(row["tyre_age"]) if row.get("tyre_age") is not None
+        _number_or_none(row.get("tyre_age")) if _number_or_none(row.get("tyre_age")) is not None
         else float(row["lap_number"] - rows[0]["lap_number"] + 1)
         for row in rows
     ], dtype=np.float64)
