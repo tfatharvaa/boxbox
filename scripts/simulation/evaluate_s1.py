@@ -27,7 +27,13 @@ RESULTS_PATH = PROJECT_ROOT / "data/versions/race-parquet-v1-17deb502df59f2af/re
 BOOTSTRAP_DRAWS = 10_000
 
 
-def evaluate(year: int, cutoff: int, samples: int, seed: int) -> dict[str, object]:
+def evaluate(
+    year: int,
+    cutoff: int,
+    samples: int,
+    seed: int,
+    stale_state_policy: str = "reject",
+) -> dict[str, object]:
     races = [
         race for race in get_replay_races()
         if race["year"] == year and race["max_lap"] > cutoff
@@ -45,6 +51,7 @@ def evaluate(year: int, cutoff: int, samples: int, seed: int) -> dict[str, objec
                 lap=cutoff,
                 seed=race_seed,
                 samples=samples,
+                stale_state_policy=stale_state_policy,
             )
         except SimulationInputError as error:
             skipped.append({"event_id": race["event_id"], "reason": str(error)})
@@ -97,6 +104,7 @@ def evaluate(year: int, cutoff: int, samples: int, seed: int) -> dict[str, objec
             ) / max(1, len(actual_top_three)),
             "winner_log_loss": -math.log(max(winner_probability, 1e-12)),
             "multiclass_brier": float(np.sum((probabilities - targets) ** 2)),
+            "excluded_drivers": prediction.get("excluded_drivers", []),
         })
     connection.close()
     if not observations:
@@ -132,7 +140,12 @@ def evaluate(year: int, cutoff: int, samples: int, seed: int) -> dict[str, objec
         "seed": seed,
         "lap_state_dataset_version": LAP_STATE_VERSION,
         "results_dataset": RESULTS_PATH.parent.name,
-        "model_version": "s1-linear-pace-tyre-v3",
+        "model_version": (
+            "s1-linear-pace-tyre-v4-stale-sensitivity"
+            if stale_state_policy == "infer_nonfinisher"
+            else "s1-linear-pace-tyre-v3"
+        ),
+        "stale_state_policy": stale_state_policy,
         "scenario": "No future pit stops; all drivers at cutoff continue.",
         "metrics": metrics,
         "races": observations,
@@ -146,12 +159,27 @@ def main() -> None:
     parser.add_argument("--cutoff", type=int, default=20)
     parser.add_argument("--samples", type=int, default=1_000)
     parser.add_argument("--seed", type=int, default=20_241_220)
+    parser.add_argument(
+        "--stale-state-policy",
+        choices=("reject", "infer_nonfinisher"),
+        default="reject",
+        help="The inferred policy is a research sensitivity and is not used by the API.",
+    )
     args = parser.parse_args()
-    result = evaluate(args.year, args.cutoff, args.samples, args.seed)
-    output = PROJECT_ROOT / "data/experiments/c002/s1-validation-v1.json"
+    result = evaluate(args.year, args.cutoff, args.samples, args.seed, args.stale_state_policy)
+    if args.stale_state_policy == "infer_nonfinisher":
+        output_name = f"s1-validation-{args.year}-stale-sensitivity-v1.json"
+    else:
+        output_name = "s1-validation-v1.json"
+    output = PROJECT_ROOT / "data/experiments/c002" / output_name
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(json.dumps({"output": str(output), "metrics": result["metrics"]}, indent=2))
+    print(json.dumps({
+        "output": str(output),
+        "stale_state_policy": result["stale_state_policy"],
+        "metrics": result["metrics"],
+        "excluded_driver_count": sum(len(row["excluded_drivers"]) for row in result["races"]),
+    }, indent=2))
 
 
 if __name__ == "__main__":
