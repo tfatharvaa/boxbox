@@ -149,6 +149,13 @@ def test_unresolved_stale_state_is_rejected_instead_of_counted_as_a_finisher():
             5, False,
         ),
         (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 4},
+            {"kind": "race_control", "lap": 4, "driver_number": 11,
+             "message": "CAR 11 (PER) RETIRED", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, False,
+        ),
+        (
             {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
             {"kind": "race_control", "lap": 4, "driver_number": 11,
              "message": "CAR 11 (PER) RETIRED", "source_type": "observed_session",
