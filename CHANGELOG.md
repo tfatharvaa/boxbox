@@ -8,7 +8,8 @@
 - Added top-3 and 10-bin calibration diagnostics plus deterministic 2,000-draw race-cluster bootstrap intervals to the B-004 validation report. Merged completed PRs #5, #7, #9, and #11 into `main`; task issues #6, #8, and #10 closed automatically, and merged topic branches were deleted.
 - Expanded B-004 feature engineering with position gain, gap/pace trends, sector variability, compound indicators, and strategy-history groups; added an XGBoost pairwise ranker and per-candidate runtimes.
 - Added chronological Platt calibration: train base models on 2019–2022, fit calibrators on 2023, and evaluate on 2024. Calibration modestly improved Brier/ECE but worsened log loss; no adoption.
-- Added verified lap-cutoff clock bridges for observed weather and race-control features, with per-event/per-lap rejection of misaligned timestamps. Expanded B-004 to seven feature groups and paired race-cluster ablation intervals; weather and race-control gains were mixed, so no model or temporal feature group is adopted. The 2025–2026 test seasons remain unread.
+- Added verified lap-cutoff clock bridges for observed weather and race-control features, with per-event/per-lap rejection of misaligned timestamps. Expanded B-004 to seven feature groups and paired race-cluster ablation intervals; weather and race-control gains were mixed, so no temporal feature group is adopted. The validation evaluator continues to exclude test seasons.
+- Selected the B-004 strategy logistic model with 2023 Platt calibration on paired 2024 validation evidence, then ran one locked comparison against the saved B-003 logistic baseline on 2025–2026. Combined paired race-cluster intervals favor the candidate on log loss and multiclass Brier; 2026 uncertainty and weaker calibration prevent model activation or publication.
 
 ## Unreleased
 
