@@ -141,9 +141,9 @@ def evaluate(
         "lap_state_dataset_version": LAP_STATE_VERSION,
         "results_dataset": RESULTS_PATH.parent.name,
         "model_version": (
-            "s1-linear-pace-tyre-v4-stale-sensitivity"
+            "s1-linear-pace-tyre-v4-sigma-floor-stale-sensitivity"
             if stale_state_policy == "infer_nonfinisher"
-            else "s1-linear-pace-tyre-v3"
+            else "s1-linear-pace-tyre-v4-sigma-floor"
         ),
         "stale_state_policy": stale_state_policy,
         "scenario": "No future pit stops; all drivers at cutoff continue.",
@@ -170,7 +170,7 @@ def main() -> None:
     if args.stale_state_policy == "infer_nonfinisher":
         output_name = f"s1-validation-{args.year}-stale-sensitivity-v1.json"
     else:
-        output_name = "s1-validation-v1.json"
+        output_name = f"s1-validation-{args.year}-v1.json"
     output = PROJECT_ROOT / "data/experiments/c002" / output_name
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
