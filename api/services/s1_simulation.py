@@ -475,8 +475,11 @@ def simulate_replay_s1(
     samples: int,
     round_number: int | None = None,
     pit_plan: dict[str, list[PitStop]] | None = None,
+    stale_state_policy: str = "reject",
 ) -> dict[str, Any]:
-    """Build a strictly pre-cutoff S1 input profile and run the simulation."""
+    """Build pre-cutoff profiles; stale-state inference is opt-in research only."""
+    if stale_state_policy not in {"reject", "infer_nonfinisher"}:
+        raise SimulationInputError("stale_state_policy must be reject or infer_nonfinisher")
     snapshot = get_replay_state(year, event, lap, round_number)
     directory, version = _lap_dataset()
     query = """
@@ -506,6 +509,7 @@ def simulate_replay_s1(
 
     profiles = []
     excluded_drivers = []
+    stale_exclusions = []
     for driver in snapshot["drivers"]:
         completed_lap = int(driver["completed_lap"])
         driver_number = _number_or_none(driver.get("driver_number"))
@@ -528,6 +532,20 @@ def simulate_replay_s1(
             continue
         laps_behind = _number_or_none(driver.get("laps_behind_leader"))
         if laps_behind is None or lap - completed_lap > int(laps_behind):
+            if stale_state_policy == "infer_nonfinisher":
+                evidence = {
+                    "cutoff_lap": lap,
+                    "completed_lap": completed_lap,
+                    "reported_laps_behind": int(laps_behind) if laps_behind is not None else None,
+                    "rule": "reported_laps_behind_missing_or_cutoff_gap_exceeds_reported_lap_deficit",
+                }
+                stale_exclusions.append({
+                    "driver_id": driver["driver_id"],
+                    "driver_number": driver.get("driver_number"),
+                    "status": "inferred_nonfinisher_for_sensitivity_only",
+                    "evidence": evidence,
+                })
+                continue
             raise SimulationInputError(
                 f"{driver['driver_id']} state is behind the cutoff beyond its reported lap deficit; "
                 "retirement or timing gap cannot be resolved"
@@ -553,8 +571,13 @@ def simulate_replay_s1(
         "event": event,
         "event_id": snapshot["event_id"],
         "dataset_version": version,
-        "model_version": "s1-linear-pace-tyre-v3",
-        "excluded_drivers": excluded_drivers,
+        "model_version": (
+            "s1-linear-pace-tyre-v4-stale-sensitivity"
+            if stale_state_policy == "infer_nonfinisher"
+            else "s1-linear-pace-tyre-v3"
+        ),
+        "stale_state_policy": stale_state_policy,
+        "excluded_drivers": excluded_drivers + stale_exclusions,
         "pace_profile_observations": {
             driver["driver_id"]: driver["observations"] for driver in profiles
         },
@@ -577,4 +600,8 @@ def simulate_replay_s1(
     result["assumptions"].append(
         "Only exact observed-session WITHDRAWN or RETIRED messages with matching driver numbers and reported laps at or before cutoff are excluded; future retirement risk is not modeled."
     )
+    if stale_state_policy == "infer_nonfinisher":
+        result["assumptions"].append(
+            "Research sensitivity only: stale states inconsistent with their reported lap deficit are omitted as inferred non-finishers; this is not a production status rule."
+        )
     return result
