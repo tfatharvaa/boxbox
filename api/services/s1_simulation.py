@@ -18,6 +18,9 @@ from api.services.race_replay import _lap_dataset, get_replay_state
 
 MIN_SAMPLES = 100
 MAX_SAMPLES = 10_000
+# A small number of clean laps can produce zero or implausibly tiny residual
+# spread. This floor was selected on 2019–2022 walk-forward diagnostics.
+MIN_PACE_SIGMA_S = 0.75
 EXPLICIT_RETIREMENT_MESSAGE = re.compile(
     r"^\s*CAR\s+(?P<number>\d+)\s+\([^)]*\)\s+(?:WITHDRAWN|RETIRED)\b",
     re.IGNORECASE,
@@ -455,9 +458,12 @@ def _driver_profile(
     sigma = float(1.4826 * np.median(np.abs(residuals - center)))
     if sigma == 0.0:
         sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
+    sigma_floor_applied = sigma < MIN_PACE_SIGMA_S
+    sigma = max(sigma, MIN_PACE_SIGMA_S)
     return {
         "pace_lap_time_s": pace,
         "pace_sigma_s": sigma,
+        "pace_sigma_floor_applied": sigma_floor_applied,
         "degradation_s_per_lap": degradation,
         "observations": len(current_rows),
         "compound": current_compound,
@@ -572,9 +578,9 @@ def simulate_replay_s1(
         "event_id": snapshot["event_id"],
         "dataset_version": version,
         "model_version": (
-            "s1-linear-pace-tyre-v4-stale-sensitivity"
+            "s1-linear-pace-tyre-v4-sigma-floor-stale-sensitivity"
             if stale_state_policy == "infer_nonfinisher"
-            else "s1-linear-pace-tyre-v3"
+            else "s1-linear-pace-tyre-v4-sigma-floor"
         ),
         "stale_state_policy": stale_state_policy,
         "excluded_drivers": excluded_drivers + stale_exclusions,
@@ -585,6 +591,7 @@ def simulate_replay_s1(
             driver["driver_id"]: {
                 "degradation": driver["degradation_source"],
                 "pace_variation": driver["pace_variation_source"],
+                "pace_sigma_floor_applied": driver["pace_sigma_floor_applied"],
             }
             for driver in profiles
         },
@@ -596,6 +603,10 @@ def simulate_replay_s1(
     if any(row["pace_variation_source"] != "current_stint_residuals" for row in profiles):
         result["assumptions"].append(
             "Thin current-stint pace variation uses this driver's residuals from earlier same-race stints."
+        )
+    if any(row["pace_sigma_floor_applied"] for row in profiles):
+        result["assumptions"].append(
+            f"Estimated pace variation below {MIN_PACE_SIGMA_S:.2f} s per lap is floored at that value; the floor was selected on 2019–2022 research diagnostics."
         )
     result["assumptions"].append(
         "Only exact observed-session WITHDRAWN or RETIRED messages with matching driver numbers and reported laps at or before cutoff are excluded; future retirement risk is not modeled."
