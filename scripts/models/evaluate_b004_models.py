@@ -12,11 +12,12 @@ import sklearn
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 SEED = 42
-SPLITS = {"train": list(range(2019, 2024)), "validation": [2024], "test": [2025, 2026]}
+SPLITS = {"model_fit": list(range(2019, 2023)), "calibration": [2023], "validation": [2024], "test": [2025, 2026]}
 POSITION = ["position_at_cutoff", "position_gain_since_start"]
 GAPS = ["gap_to_leader_s", "interval_to_ahead_s", "gap_trend_s_per_lap"]
 PACE = ["mean_lap_time_s", "best_lap_time_s", "last_lap_time_s", "rolling3_lap_time_s", "lap_time_std_s", "pace_trend_s_per_lap", "pace_delta_last3_vs_prior3_s", "sector1_mean_s", "sector2_mean_s", "sector3_mean_s", "sector1_std_s", "sector2_std_s", "sector3_std_s"]
@@ -44,7 +45,7 @@ def make_models():
     return models
 
 
-def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000):
+def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000, calibration_status="diagnostic_only_uncalibrated"):
     d = frame[["event_id", "target_winner", "position_at_cutoff"]].copy()
     d["score"] = np.asarray(scores, dtype=float)
     race_rows = []
@@ -69,13 +70,25 @@ def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000):
             ece += float(mask.mean() * abs(scores_frame.loc[mask, "confidence"].mean() - scores_frame.loc[mask, "confidence_correct"].mean()))
     rng = np.random.default_rng(seed)
     indices = rng.integers(0, len(scores_frame), size=(bootstrap_draws, len(scores_frame)))
-    result = {"eligible_races": len(scores_frame), "calibration_ece_10bin": ece, "calibration_status": "diagnostic_only_uncalibrated"}
+    result = {"eligible_races": len(scores_frame), "calibration_ece_10bin": ece, "calibration_status": calibration_status}
     for metric in ("log_loss", "multiclass_brier", "top1_accuracy", "top3_accuracy", "leader_baseline_top1"):
         values = scores_frame[metric].to_numpy(dtype=float)
         draws = values[indices].mean(axis=1)
         result[metric] = float(values.mean())
         result[f"{metric}_race_bootstrap_95ci"] = [float(np.quantile(draws, 0.025)), float(np.quantile(draws, 0.975))]
     return result
+
+
+def raw_binary_logits(model, frame, cols):
+    probability = np.clip(model.predict_proba(frame[cols])[:, 1], 1e-8, 1 - 1e-8)
+    return np.log(probability / (1 - probability))
+
+
+def fit_platt_calibrator(logits, labels, seed=SEED):
+    """Fit a separate binary score calibrator on the chronological 2023 window."""
+    calibrator = LogisticRegression(max_iter=2000, random_state=seed)
+    calibrator.fit(np.asarray(logits, dtype=float).reshape(-1, 1), np.asarray(labels, dtype=int))
+    return calibrator
 
 
 def evaluate_ranker(train, val, cols, seed=SEED):
@@ -113,15 +126,23 @@ def main():
     rows = []
     for cutoff in (5, 10, 15, 20, 25):
         group = data.loc[data.cutoff_lap.eq(cutoff)].copy()
-        train, val = group.loc[group.season.isin(SPLITS["train"])], group.loc[group.season.isin(SPLITS["validation"])]
+        train = group.loc[group.season.isin(SPLITS["model_fit"])]
+        calibration = group.loc[group.season.isin(SPLITS["calibration"])]
+        val = group.loc[group.season.isin(SPLITS["validation"])]
         for ablation, cols in ABLATIONS.items():
             for model_name, model in make_models().items():
                 if train.target_winner.nunique() < 2 or val.empty:
                     continue
                 model_started = time.perf_counter()
                 model.fit(train[cols], train.target_winner.astype(int))
-                score = model.predict_proba(val[cols])[:, 1]
-                rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": model_name, "split": "validation", "features": cols, "runtime_seconds": time.perf_counter()-model_started, **race_metrics(val, score)})
+                cal_logits = raw_binary_logits(model, calibration, cols)
+                val_logits = raw_binary_logits(model, val, cols)
+                score = 1 / (1 + np.exp(-np.clip(val_logits, -50, 50)))
+                rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": model_name, "calibration": "none", "split": "validation", "features": cols, "runtime_seconds": time.perf_counter()-model_started, **race_metrics(val, score)})
+                if calibration.target_winner.nunique() == 2:
+                    calibrator = fit_platt_calibrator(cal_logits, calibration.target_winner.astype(int))
+                    calibrated = calibrator.predict_proba(val_logits.reshape(-1, 1))[:, 1]
+                    rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": model_name, "calibration": "platt_fit_on_2023", "split": "validation", "features": cols, "runtime_seconds": time.perf_counter()-model_started, **race_metrics(val, calibrated, calibration_status="platt_calibrated_on_2023")})
             try:
                 rank_started = time.perf_counter()
                 ranked_scores = evaluate_ranker(train, val, cols)
@@ -135,7 +156,7 @@ def main():
         versions["xgboost"] = xgboost.__version__
     except ImportError:
         versions["xgboost"] = None
-    manifest = {"experiment_id": "B-004-model-family-validation-v3", "feature_schema": "b004-cutoff-features-v2", "seed": SEED, "split": SPLITS, "versions": versions, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "elapsed_seconds": time.perf_counter()-started, "limitations": ["Calibration output is diagnostic only, not a fitted calibrator.", "Timestamped weather and race-control features remain excluded because scheduled race start differs from the live session clock in historical records and no verified UTC origin is retained for the session-relative observations.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); broader feature ablations and final untouched-test comparison remain before selection."]}
+    manifest = {"experiment_id": "B-004-model-family-validation-v4", "feature_schema": "b004-cutoff-features-v2", "seed": SEED, "split": SPLITS, "calibration": "Binary Platt scaling is fitted on 2023 scores from base models trained only on 2019–2022; all 2024 validation metrics remain out of calibration fit. Per-event probabilities are then normalized for winner ranking.", "versions": versions, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "elapsed_seconds": time.perf_counter()-started, "limitations": ["Calibration uses one chronological year (2023); 2024 is the external validation year and 2025–2026 remain untouched.", "Timestamped weather and race-control features remain excluded because the historical live session clock origin is not verified.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); broader feature ablations and final untouched-test comparison remain before selection."]}
     out = Path("data/experiments/b004/evaluation.json")
     out.write_text(json.dumps(manifest, indent=2) + "\n")
     pd.DataFrame(rows).to_csv(out.with_name("validation_metrics.csv"), index=False)
