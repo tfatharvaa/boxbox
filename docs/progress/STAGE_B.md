@@ -5,7 +5,7 @@
 **Status:** Complete
 **Branch:** `research/b-001-ingestion-coverage`
 **Tracking:** [Stage B issue #2](https://github.com/tfatharvaa/boxbox/issues/2)
-**Review:** [PR #5](https://github.com/tfatharvaa/boxbox/pull/5), open; GitHub Actions run 3 passed all Python and frontend jobs on Linux, macOS and Windows.
+**Review:** [PR #5](https://github.com/tfatharvaa/boxbox/pull/5) merged; GitHub Actions run 3 passed all Python and frontend jobs on Linux, macOS and Windows.
 
 ### Scope and source
 
@@ -65,7 +65,7 @@ The source dump provides race results, driver identity, lap time, lap position, 
 
 `scripts/data/build_analytical_dataset.py` derives an immutable dataset version from source partition hashes and transformation/schema revisions, writes results, laps, and lap-cutoff snapshots to Parquet, and exposes DuckDB views. Snapshots use lap observations through cutoffs 5, 10, 15, 20, and 25; final winner is kept as a separate label.
 
-The local build produced version `race-parquet-v1-17deb502df59f2af`: 175 events, 3,544 result rows, 193,676 lap rows, and 17,290 snapshots. Rebuilding into a separate version directory produced the same version and identical SHA-256 hashes for all three Parquet files. DuckDB returned 2019–2026 result counts matching the B-001 coverage totals. The full local Python suite passed (23 tests); the focused snapshot suite checks that later laps and final outcomes cannot change cutoff features, and an end-to-end fixture rebuild checks reproducible hashes and DuckDB queries. GitHub Actions run 6 passed all Python and frontend jobs on Linux, macOS, and Windows. [PR #7](https://github.com/tfatharvaa/boxbox/pull/7) is open, stacked on [B-001 PR #5](https://github.com/tfatharvaa/boxbox/pull/5).
+The local build produced version `race-parquet-v1-17deb502df59f2af`: 175 events, 3,544 result rows, 193,676 lap rows, and 17,290 snapshots. Rebuilding into a separate version directory produced the same version and identical SHA-256 hashes for all three Parquet files. DuckDB returned 2019–2026 result counts matching the B-001 coverage totals. The full local Python suite passed (23 tests); the focused snapshot suite checks that later laps and final outcomes cannot change cutoff features, and an end-to-end fixture rebuild checks reproducible hashes and DuckDB queries. GitHub Actions run 6 passed all Python and frontend jobs on Linux, macOS, and Windows. [PR #7](https://github.com/tfatharvaa/boxbox/pull/7) merged; all six CI jobs passed.
 
 Rebuild command: `python scripts/data/build_analytical_dataset.py --raw-root data/raw/race_sessions --versions-root data/versions --cutoffs 5 10 15 20 25`. The real dataset and DuckDB file remain under ignored `data/`. The B-001 source omits sectors, tyres, pits, and race-control; B-003 supplements tyre stints.
 
@@ -74,7 +74,7 @@ Rebuild command: `python scripts/data/build_analytical_dataset.py --raw-root dat
 **Status:** Complete
 **Branch:** `research/b-003-initial-models`
 **Tracking:** [Stage B issue #8](https://github.com/tfatharvaa/boxbox/issues/8)
-**Review:** [PR #9](https://github.com/tfatharvaa/boxbox/pull/9) is open, stacked on B-002 PR #7; CI for the tyre-source supplement is pending.
+**Review:** [PR #9](https://github.com/tfatharvaa/boxbox/pull/9) merged; CI passed on Linux, macOS and Windows.
 
 Command: `python scripts/models/train_stage_b_models.py --dataset-dir data/versions/race-parquet-v1-17deb502df59f2af --output-dir data/experiments/b003 --cutoffs 5 10 15 20 25`.
 
