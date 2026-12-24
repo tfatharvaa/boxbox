@@ -35,21 +35,38 @@ def make_models():
     return models
 
 
-def race_metrics(frame, scores):
+def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000):
     d = frame[["event_id", "target_winner", "position_at_cutoff"]].copy()
     d["score"] = np.asarray(scores, dtype=float)
-    ll, brier, top1, leader = [], [], [], []
+    race_rows = []
     for _, g in d.groupby("event_id", sort=True):
         y = g.target_winner.to_numpy(bool)
         if y.sum() != 1:
             continue
         p = np.clip(g.score.to_numpy(), 1e-12, None); p /= p.sum()
-        ll.append(float(-np.log(p[y][0])))
-        brier.append(float(np.square(p-y.astype(float)).sum()))
-        top1.append(bool(y[np.argmax(p)]))
+        order = np.argsort(-p)
+        predicted = int(order[0])
+        race_rows.append({"log_loss": float(-np.log(p[y][0])), "multiclass_brier": float(np.square(p-y.astype(float)).sum()), "top1_accuracy": float(y[predicted]), "top3_accuracy": float(y[order[:3]].any()), "confidence": float(p[predicted]), "confidence_correct": float(y[predicted])})
         pos = pd.to_numeric(g.position_at_cutoff, errors="coerce").to_numpy()
-        leader.append(bool(y[np.nanargmin(np.where(np.isfinite(pos), pos, np.inf))]))
-    return {"eligible_races": len(ll), "log_loss": float(np.mean(ll)) if ll else None, "multiclass_brier": float(np.mean(brier)) if ll else None, "top1_accuracy": float(np.mean(top1)) if ll else None, "leader_baseline_top1": float(np.mean(leader)) if ll else None}
+        race_rows[-1]["leader_baseline_top1"] = float(y[np.nanargmin(np.where(np.isfinite(pos), pos, np.inf))])
+    if not race_rows:
+        return {"eligible_races": 0}
+    scores_frame = pd.DataFrame(race_rows)
+    bins = np.linspace(0, 1, 11)
+    ece = 0.0
+    for lower, upper in zip(bins[:-1], bins[1:]):
+        mask = (scores_frame.confidence >= lower) & ((scores_frame.confidence < upper) if upper < 1 else (scores_frame.confidence <= upper))
+        if mask.any():
+            ece += float(mask.mean() * abs(scores_frame.loc[mask, "confidence"].mean() - scores_frame.loc[mask, "confidence_correct"].mean()))
+    rng = np.random.default_rng(seed)
+    indices = rng.integers(0, len(scores_frame), size=(bootstrap_draws, len(scores_frame)))
+    result = {"eligible_races": len(scores_frame), "calibration_ece_10bin": ece, "calibration_status": "diagnostic_only_uncalibrated"}
+    for metric in ("log_loss", "multiclass_brier", "top1_accuracy", "top3_accuracy", "leader_baseline_top1"):
+        values = scores_frame[metric].to_numpy(dtype=float)
+        draws = values[indices].mean(axis=1)
+        result[metric] = float(values.mean())
+        result[f"{metric}_race_bootstrap_95ci"] = [float(np.quantile(draws, 0.025)), float(np.quantile(draws, 0.975))]
+    return result
 
 
 def main():
