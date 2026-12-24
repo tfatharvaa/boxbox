@@ -132,7 +132,7 @@ def evaluate(year: int, cutoff: int, samples: int, seed: int) -> dict[str, objec
         "seed": seed,
         "lap_state_dataset_version": LAP_STATE_VERSION,
         "results_dataset": RESULTS_PATH.parent.name,
-        "model_version": "s1-linear-pace-tyre-v1",
+        "model_version": "s1-linear-pace-tyre-v2",
         "scenario": "No future pit stops; all drivers at cutoff continue.",
         "metrics": metrics,
         "races": observations,
