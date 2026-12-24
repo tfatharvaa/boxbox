@@ -73,6 +73,26 @@ def test_each_driver_simulates_only_the_laps_remaining_from_its_own_state():
     assert three_lap_time - two_lap_time == pytest.approx(90.0)
 
 
+def test_cutoff_lap_deficit_is_retained_and_finish_order_is_valid():
+    leader, lapped = _drivers()
+    lapped |= {
+        "pace_lap_time_s": 60.0,
+        "pace_sigma_s": 0.0,
+        "degradation_s_per_lap": 0.0,
+        "laps_behind_leader": 1,
+    }
+    result = simulate_s1(
+        [leader | {"pace_sigma_s": 0.0, "degradation_s_per_lap": 0.0}, lapped],
+        cutoff_lap=5, max_lap=6, seed=1, samples=100,
+    )
+
+    assert result["results"][0]["driver_id"] == "ver"
+    assert result["results"][0]["win_probability"] == 1.0
+    assert result["results"][1]["expected_finish_position"] == 2.0
+    assert sum(row["expected_finish_position"] for row in result["results"]) == 3.0
+    assert any("Retirement risk is not modeled" in item for item in result["assumptions"])
+
+
 @pytest.mark.parametrize("overrides", [
     {"pace_lap_time_s": None},
     {"pace_sigma_s": float("nan")},
