@@ -4,6 +4,7 @@ from api.services.s1_simulation import (
     PitStop,
     SimulationInputError,
     _driver_profile,
+    _explicit_retirement_evidence,
     simulate_s1,
 )
 
@@ -107,6 +108,58 @@ def test_unresolved_stale_state_is_rejected_instead_of_counted_as_a_finisher():
             [_drivers()[0], stalled_driver],
             cutoff_lap=5, max_lap=10, seed=1, samples=100,
         )
+
+
+@pytest.mark.parametrize(
+    "driver,event,cutoff,expected",
+    [
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
+            {"kind": "race_control", "lap": 4, "driver_number": 11,
+             "message": "CAR 11 (PER) WITHDRAWN - GRID CLOSED UP", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, True,
+        ),
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
+            {"kind": "race_control", "lap": 4, "driver_number": 11,
+             "message": "CAR 11 (PER) STOPPED AT TURN 10", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, False,
+        ),
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
+            {"kind": "race_control", "lap": 6, "driver_number": 11,
+             "message": "CAR 11 (PER) RETIRED", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, False,
+        ),
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
+            {"kind": "race_control", "lap": 4, "driver_number": 44,
+             "message": "CAR 44 (HAM) RETIRED", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, False,
+        ),
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 5},
+            {"kind": "race_control", "lap": 4, "driver_number": 11,
+             "message": "CAR 11 (PER) RETIRED", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            5, False,
+        ),
+        (
+            {"driver_id": "per", "driver_number": 11, "completed_lap": 3},
+            {"kind": "race_control", "lap": 4, "driver_number": 11,
+             "message": "CAR 11 (PER) RETIRED", "source_type": "observed_session",
+             "source_time_kind": "unknown"},
+            5, False,
+        ),
+    ],
+)
+def test_explicit_retirement_evidence_is_exact_and_cutoff_bounded(driver, event, cutoff, expected):
+    evidence = _explicit_retirement_evidence(driver, [event], cutoff)
+    assert (evidence is not None) is expected
 
 
 def test_thin_current_stint_uses_only_same_race_compound_and_driver_history():
