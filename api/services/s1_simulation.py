@@ -8,6 +8,7 @@ interactions such as traffic, weather and safety cars are outside this model.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 import numpy as np
@@ -17,10 +18,57 @@ from api.services.race_replay import _lap_dataset, get_replay_state
 
 MIN_SAMPLES = 100
 MAX_SAMPLES = 10_000
+EXPLICIT_RETIREMENT_MESSAGE = re.compile(
+    r"^\s*CAR\s+(?P<number>\d+)\s+\([^)]*\)\s+(?:WITHDRAWN|RETIRED)\b",
+    re.IGNORECASE,
+)
 
 
 class SimulationInputError(ValueError):
     """The selected cutoff does not contain enough supported inputs."""
+
+
+def _explicit_retirement_evidence(
+    driver: dict[str, Any],
+    events: list[dict[str, Any]],
+    cutoff_lap: int,
+) -> dict[str, Any] | None:
+    """Return only exact, observed, pre-cutoff withdrawal/retirement evidence."""
+    driver_number = _number_or_none(driver.get("driver_number"))
+    if driver_number is None or not float(driver_number).is_integer():
+        return None
+    for event in events:
+        if event.get("kind") != "race_control":
+            continue
+        if event.get("source_type") != "observed_session":
+            continue
+        if event.get("source_time_kind") in {None, "unknown", "modeled_reanalysis"}:
+            continue
+        event_lap = _number_or_none(event.get("lap"))
+        if event_lap is None or event_lap > cutoff_lap:
+            continue
+        message = str(event.get("message") or "")
+        match = EXPLICIT_RETIREMENT_MESSAGE.match(message)
+        if match is None:
+            continue
+        message_number = int(match.group("number"))
+        event_number = _number_or_none(event.get("driver_number"))
+        if event_number is not None:
+            if not float(event_number).is_integer() or int(event_number) != message_number:
+                continue
+        if int(driver_number) != message_number:
+            continue
+        completed_lap = _number_or_none(driver.get("completed_lap"))
+        if completed_lap is not None and completed_lap > event_lap:
+            continue
+        return {
+            "lap": int(event_lap),
+            "message": message,
+            "source": event.get("source"),
+            "source_timestamp": event.get("source_timestamp"),
+            "source_time_kind": event.get("source_time_kind"),
+        }
+    return None
 
 
 def _number_or_none(value: Any) -> float | None:
@@ -449,9 +497,35 @@ def simulate_replay_s1(
     for row in rows:
         history_by_driver.setdefault(str(row["driver_id"]), []).append(row)
 
+    driver_number_counts: dict[int, int] = {}
+    for driver in snapshot["drivers"]:
+        number = _number_or_none(driver.get("driver_number"))
+        if number is not None and float(number).is_integer():
+            normalized_number = int(number)
+            driver_number_counts[normalized_number] = driver_number_counts.get(normalized_number, 0) + 1
+
     profiles = []
+    excluded_drivers = []
     for driver in snapshot["drivers"]:
         completed_lap = int(driver["completed_lap"])
+        driver_number = _number_or_none(driver.get("driver_number"))
+        retirement_evidence = None
+        if (
+            driver_number is not None
+            and float(driver_number).is_integer()
+            and driver_number_counts.get(int(driver_number)) == 1
+        ):
+            retirement_evidence = _explicit_retirement_evidence(
+                driver, snapshot.get("events", []), lap
+            )
+        if retirement_evidence is not None:
+            excluded_drivers.append({
+                "driver_id": driver["driver_id"],
+                "driver_number": int(driver["driver_number"]),
+                "status": "retired_before_cutoff",
+                "evidence": retirement_evidence,
+            })
+            continue
         laps_behind = _number_or_none(driver.get("laps_behind_leader"))
         if laps_behind is None or lap - completed_lap > int(laps_behind):
             raise SimulationInputError(
@@ -479,7 +553,8 @@ def simulate_replay_s1(
         "event": event,
         "event_id": snapshot["event_id"],
         "dataset_version": version,
-        "model_version": "s1-linear-pace-tyre-v2",
+        "model_version": "s1-linear-pace-tyre-v3",
+        "excluded_drivers": excluded_drivers,
         "pace_profile_observations": {
             driver["driver_id"]: driver["observations"] for driver in profiles
         },
@@ -499,4 +574,7 @@ def simulate_replay_s1(
         result["assumptions"].append(
             "Thin current-stint pace variation uses this driver's residuals from earlier same-race stints."
         )
+    result["assumptions"].append(
+        "Only exact observed-session WITHDRAWN or RETIRED messages with matching driver numbers and reported laps at or before cutoff are excluded; future retirement risk is not modeled."
+    )
     return result
