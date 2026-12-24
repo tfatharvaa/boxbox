@@ -1,6 +1,11 @@
 import pytest
 
-from api.services.s1_simulation import PitStop, SimulationInputError, simulate_s1
+from api.services.s1_simulation import (
+    PitStop,
+    SimulationInputError,
+    _driver_profile,
+    simulate_s1,
+)
 
 
 def _drivers():
@@ -102,6 +107,41 @@ def test_unresolved_stale_state_is_rejected_instead_of_counted_as_a_finisher():
             [_drivers()[0], stalled_driver],
             cutoff_lap=5, max_lap=10, seed=1, samples=100,
         )
+
+
+def test_thin_current_stint_uses_only_same_race_compound_and_driver_history():
+    history = []
+    for lap, time in enumerate((91.0, 91.4, 91.3, 91.7), start=1):
+        history.append({
+            "driver_id": "ver", "lap_number": lap, "lap_time": time,
+            "tyre_age": lap, "stint_number": 1, "compound": "MEDIUM",
+            "pit_stop_count_on_lap": 0, "track_status_code": "1",
+        })
+    history.append({
+        "driver_id": "ver", "lap_number": 5, "lap_time": 90.2,
+        "tyre_age": 1, "stint_number": 2, "compound": "HARD",
+        "pit_stop_count_on_lap": 0, "track_status_code": "1",
+    })
+    race_history = list(history)
+    for driver_id, slope in (("per", 0.03), ("ham", 0.04), ("alo", 0.05)):
+        for age in range(1, 5):
+            race_history.append({
+                "driver_id": driver_id, "lap_number": age, "lap_time": 90 + slope * age,
+                "tyre_age": age, "stint_number": 1, "compound": "HARD",
+                "pit_stop_count_on_lap": 0, "track_status_code": "1",
+            })
+    driver = {
+        "driver_id": "ver", "completed_lap": 5, "stint_number": 2,
+        "compound": "HARD", "tyre_age": 1,
+    }
+
+    profile = _driver_profile(history, driver, race_history)
+
+    assert profile["observations"] == 1
+    assert profile["pace_lap_time_s"] == pytest.approx(90.2)
+    assert profile["degradation_s_per_lap"] == pytest.approx(0.04)
+    assert profile["degradation_source"] == "same_race_compound_stints"
+    assert profile["pace_variation_source"] == "same_driver_prior_stints"
 
 
 @pytest.mark.parametrize("overrides", [
