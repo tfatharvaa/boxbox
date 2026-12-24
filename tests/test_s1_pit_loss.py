@@ -1,6 +1,7 @@
 import pandas as pd
 
 from scripts.simulation.estimate_pit_loss import estimate_stop_residuals
+from scripts.simulation.evaluate_s1_pit_scenario import build_same_compound_plan
 
 
 def _lap(lap: int, time: float, stint: int, *, pit: int = 0, status: str = "1") -> dict:
@@ -47,3 +48,19 @@ def test_skips_stops_crossing_non_green_pit_laps():
     rows.extend(_lap(lap, 98.0, 2) for lap in range(7, 12))
 
     assert estimate_stop_residuals(pd.DataFrame(rows)) == []
+
+
+def test_pit_scenario_rule_uses_only_cutoff_tyre_age_and_explicit_loss():
+    drivers = [
+        {"driver_id": "aged", "tyre_age": 18.0},
+        {"driver_id": "younger", "tyre_age": 17.0},
+        {"driver_id": "unknown", "tyre_age": None},
+    ]
+
+    plan = build_same_compound_plan(
+        drivers, stop_lap=25, pit_loss_s=22.9, min_tyre_age=18.0
+    )
+
+    assert list(plan) == ["aged"]
+    assert plan["aged"][0].lap == 25
+    assert plan["aged"][0].loss_s == 22.9
