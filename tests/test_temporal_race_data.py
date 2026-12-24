@@ -19,6 +19,8 @@ def test_context_preserves_utc_and_model_local_weather_time_kinds():
 
 def test_lapped_gap_values_keep_raw_marker_and_split_numeric_distance():
     assert normalize_gap_value("+1 LAP") == ("+1 LAP", None, 1.0)
+    assert normalize_gap_value("1 L") == ("1 L", None, 1.0)
+    assert normalize_gap_value("LAP 23") == ("LAP 23", None, None)
     assert normalize_gap_value(4.25) == ("4.25", 4.25, None)
 
 
@@ -35,6 +37,14 @@ def test_as_of_filter_excludes_future_and_unknown_time_rows():
         {"session_elapsed_s": 20.0, "source_time_kind": "session_elapsed_seconds", "value": 2},
     ])
     assert observations_as_of(elapsed, 15, time_kind="session_elapsed_seconds")["value"].tolist() == [1]
+
+
+def test_as_of_filter_accepts_f1_archive_data_stream_time_basis():
+    frame = pd.DataFrame([
+        {"session_elapsed_s": 10.0, "source_time_kind": "session_stream_elapsed_seconds", "value": 1},
+        {"session_elapsed_s": 20.0, "source_time_kind": "session_stream_elapsed_seconds", "value": 2},
+    ])
+    assert observations_as_of(frame, 15, time_kind="session_stream_elapsed_seconds")["value"].tolist() == [1]
 
 
 def test_local_reanalysis_requires_timezone_and_converts_to_utc_for_cutoff():
