@@ -17,8 +17,17 @@ from sklearn.preprocessing import StandardScaler
 
 SEED = 42
 SPLITS = {"train": list(range(2019, 2024)), "validation": [2024], "test": [2025, 2026]}
-FEATURES = ["position_at_cutoff", "gap_to_leader_s", "interval_to_ahead_s", "mean_lap_time_s", "best_lap_time_s", "last_lap_time_s", "rolling3_lap_time_s", "lap_time_std_s", "sector1_mean_s", "sector2_mean_s", "sector3_mean_s", "tyre_age_at_cutoff", "stint_at_cutoff", "pit_stops_so_far"]
-ABLATIONS = {"position": ["position_at_cutoff"], "position_pace": ["position_at_cutoff", "gap_to_leader_s", "interval_to_ahead_s", "mean_lap_time_s", "last_lap_time_s", "rolling3_lap_time_s"], "all_available": FEATURES}
+POSITION = ["position_at_cutoff", "position_gain_since_start"]
+GAPS = ["gap_to_leader_s", "interval_to_ahead_s", "gap_trend_s_per_lap"]
+PACE = ["mean_lap_time_s", "best_lap_time_s", "last_lap_time_s", "rolling3_lap_time_s", "lap_time_std_s", "pace_trend_s_per_lap", "pace_delta_last3_vs_prior3_s", "sector1_mean_s", "sector2_mean_s", "sector3_mean_s", "sector1_std_s", "sector2_std_s", "sector3_std_s"]
+TYRE_PIT = ["tyre_age_at_cutoff", "stint_at_cutoff", "pit_stops_so_far", "compound_soft", "compound_medium", "compound_hard", "compound_intermediate", "compound_wet"]
+FEATURES = POSITION + GAPS + PACE + TYRE_PIT
+ABLATIONS = {
+    "position": POSITION,
+    "position_plus_gaps": POSITION + GAPS,
+    "position_gaps_pace": POSITION + GAPS + PACE,
+    "strategy_adds_tyres_pits": POSITION + GAPS + PACE + TYRE_PIT,
+}
 
 
 def make_models():
@@ -69,6 +78,34 @@ def race_metrics(frame, scores, seed=SEED, bootstrap_draws=2000):
     return result
 
 
+def evaluate_ranker(train, val, cols, seed=SEED):
+    """Fit pairwise ranking on classified finish positions; keep labels out of X."""
+    from sklearn.impute import SimpleImputer
+    from xgboost import XGBRanker
+
+    fit = train.loc[train.target_finish_position.notna()].sort_values(["event_id", "driver_id"])
+    if fit.empty or fit.event_id.nunique() < 2:
+        return None
+    position = fit.target_finish_position.astype(float)
+    relevance = fit.groupby("event_id").target_finish_position.transform("max").astype(float) + 1 - position
+    groups = fit.groupby("event_id", sort=True).size().tolist()
+    imputer = SimpleImputer(strategy="median", keep_empty_features=True)
+    x_train = imputer.fit_transform(fit[cols])
+    x_val = imputer.transform(val[cols])
+    model = XGBRanker(objective="rank:pairwise", n_estimators=100, max_depth=3, learning_rate=0.05, subsample=0.85, colsample_bytree=0.85, reg_lambda=2.0, random_state=seed, n_jobs=4)
+    model.fit(x_train, relevance.to_numpy(), group=groups)
+    raw = model.predict(x_val)
+    scores = np.empty(len(val), dtype=float)
+    # Convert per-event relevance scores to stable positive probabilities for
+    # the shared race-level metric path. This is ranking normalization, not
+    # fitted probability calibration.
+    for indices in val.groupby("event_id", sort=False).indices.values():
+        local = raw[indices]
+        local = np.exp(np.clip(local - np.max(local), -50, 50))
+        scores[indices] = local
+    return scores
+
+
 def main():
     started = time.perf_counter()
     path = Path("data/experiments/b004/features.parquet")
@@ -81,10 +118,24 @@ def main():
             for model_name, model in make_models().items():
                 if train.target_winner.nunique() < 2 or val.empty:
                     continue
+                model_started = time.perf_counter()
                 model.fit(train[cols], train.target_winner.astype(int))
                 score = model.predict_proba(val[cols])[:, 1]
-                rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": model_name, "split": "validation", "features": cols, **race_metrics(val, score)})
-    manifest = {"experiment_id": "B-004-model-family-validation-v1", "feature_schema": "b004-cutoff-features-v1", "seed": SEED, "split": SPLITS, "versions": {"python_sklearn": sklearn.__version__}, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "elapsed_seconds": time.perf_counter()-started, "limitations": ["No calibration fit or weather/race-control features.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); race-cluster uncertainty and further ablations remain before selection."]}
+                rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": model_name, "split": "validation", "features": cols, "runtime_seconds": time.perf_counter()-model_started, **race_metrics(val, score)})
+            try:
+                rank_started = time.perf_counter()
+                ranked_scores = evaluate_ranker(train, val, cols)
+                if ranked_scores is not None:
+                    rows.append({"cutoff_lap": cutoff, "ablation": ablation, "model": "xgboost_ranker", "split": "validation", "features": cols, "runtime_seconds": time.perf_counter()-rank_started, **race_metrics(val, ranked_scores)})
+            except ImportError:
+                pass
+    versions = {"python_sklearn": sklearn.__version__, "pandas": pd.__version__, "numpy": np.__version__}
+    try:
+        import xgboost
+        versions["xgboost"] = xgboost.__version__
+    except ImportError:
+        versions["xgboost"] = None
+    manifest = {"experiment_id": "B-004-model-family-validation-v3", "feature_schema": "b004-cutoff-features-v2", "seed": SEED, "split": SPLITS, "versions": versions, "tuning": "fixed preregistered configurations; no validation tuning; test split not opened", "metrics": rows, "elapsed_seconds": time.perf_counter()-started, "limitations": ["Calibration output is diagnostic only, not a fitted calibrator.", "Timestamped weather and race-control features remain excluded because scheduled race start differs from the live session clock in historical records and no verified UTC origin is retained for the session-relative observations.", "LightGBM and CatBoost were unavailable in the local environment and are not silently substituted.", "Validation covers one season (2024); broader feature ablations and final untouched-test comparison remain before selection."]}
     out = Path("data/experiments/b004/evaluation.json")
     out.write_text(json.dumps(manifest, indent=2) + "\n")
     pd.DataFrame(rows).to_csv(out.with_name("validation_metrics.csv"), index=False)
