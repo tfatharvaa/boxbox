@@ -78,9 +78,14 @@ def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkey
     assert response.status_code == 200
     payload = response.json()
     assert payload["dataset_version"] == "race-lap-state-v6-fixture"
-    assert payload["model_version"] == "s1-linear-pace-tyre-v3"
+    assert payload["model_version"] == "s1-linear-pace-tyre-v4-sigma-floor"
     assert payload["pace_profile_observations"] == {"ver": 5, "per": 5}
     assert payload["excluded_drivers"] == []
+    assert all(
+        source["pace_sigma_floor_applied"]
+        for source in payload["profile_sources"].values()
+    )
+    assert any("floored at that value" in assumption for assumption in payload["assumptions"])
     assert sum(row["win_probability"] for row in payload["results"]) == 1.0
 
 
@@ -161,7 +166,7 @@ def test_stale_nonfinisher_inference_is_an_opt_in_research_sensitivity(monkeypat
         lap=5, seed=7, samples=100, stale_state_policy="infer_nonfinisher",
     )
 
-    assert result["model_version"] == "s1-linear-pace-tyre-v4-stale-sensitivity"
+    assert result["model_version"] == "s1-linear-pace-tyre-v4-sigma-floor-stale-sensitivity"
     assert result["stale_state_policy"] == "infer_nonfinisher"
     assert [row["driver_id"] for row in result["results"]] == ["ver"]
     assert result["excluded_drivers"] == [{
