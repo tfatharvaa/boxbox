@@ -1,8 +1,10 @@
 import pandas as pd
 import pytest
+import json
 
 from scripts.models.build_b004_features import FEATURES, build_features
-from scripts.models.evaluate_b004_models import fit_platt_calibrator, race_metrics
+from scripts.models.evaluate_b004_models import fit_platt_calibrator, paired_ablation_comparisons, race_metrics
+from scripts.models.build_b004_temporal_features import attach_temporal_features, build_cutoff_times
 
 
 def test_features_use_only_rows_through_cutoff_and_keep_final_label_separate():
@@ -68,3 +70,114 @@ def test_platt_calibrator_fits_only_supplied_chronological_scores():
     model = fit_platt_calibrator(logits, labels, seed=7)
     probabilities = model.predict_proba([[-1.0], [1.0]])[:, 1]
     assert probabilities[0] < 0.5 < probabilities[1]
+
+
+def test_temporal_join_aligns_elapsed_weather_and_excludes_future_or_unknown_control():
+    cutoffs = pd.DataFrame([{
+        "event_id": "2019-01", "driver_id": "alpha", "cutoff_lap": 5,
+        "cutoff_utc": pd.Timestamp("2019-03-17T10:01:00Z"),
+        "cutoff_session_elapsed_s": 60.0,
+    }])
+    weather = pd.DataFrame([
+        {"event_id": "2019-01", "source_type": "observed_session", "source_time_kind": "session_elapsed_seconds",
+         "session_elapsed_s": 55.0, "air_temperature": 22.0, "track_temperature": 31.0},
+        {"event_id": "2019-01", "source_type": "observed_session", "source_time_kind": "session_elapsed_seconds",
+         "session_elapsed_s": 61.0, "air_temperature": 99.0, "track_temperature": 99.0},
+        {"event_id": "2019-01", "source_type": "modeled_reanalysis", "source_time_kind": "local_hour",
+         "source_timestamp": "2019-03-17T10:00", "air_temperature": -1.0},
+    ])
+    control = pd.DataFrame([
+        {"event_id": "2019-01", "source_type": "observed_session", "source_time_kind": "utc_timestamp",
+         "source_timestamp": "2019-03-17T10:00:30Z", "message": "YELLOW FLAG", "flag": "YELLOW"},
+        {"event_id": "2019-01", "source_type": "observed_session", "source_time_kind": "utc_timestamp",
+         "source_timestamp": "2019-03-17T10:01:01Z", "message": "RED FLAG", "flag": "RED"},
+        {"event_id": "2019-01", "source_type": "observed_session", "source_time_kind": "unknown",
+         "source_timestamp": None, "message": "SAFETY CAR", "flag": "SC"},
+    ])
+
+    result = attach_temporal_features(
+        cutoffs, weather, control,
+        {"2019-01": pd.Timestamp("2019-03-17T10:00:00Z")},
+    ).iloc[0]
+
+    assert result.weather_air_temperature_c == 22.0
+    assert result.weather_track_temperature_c == 31.0
+    assert result.weather_age_s == 5.0
+    assert result.control_messages_so_far == 1
+    assert result.control_yellow_messages_so_far == 1
+    assert result.control_red_flag_messages_so_far == 0
+
+
+def test_temporal_join_parses_mixed_utc_timestamp_precision():
+    cutoffs = pd.DataFrame([{
+        "event_id": "2024-01", "driver_id": "alpha", "cutoff_lap": 5,
+        "cutoff_utc": pd.Timestamp("2024-03-02T12:00:30Z"),
+    }])
+    weather = pd.DataFrame([
+        {"event_id": "2024-01", "source_type": "observed_session", "source_time_kind": "utc_timestamp",
+         "source_timestamp": "2024-03-02T12:00:00Z", "air_temperature": 20.0},
+        {"event_id": "2024-01", "source_type": "observed_session", "source_time_kind": "utc_timestamp",
+         "source_timestamp": "2024-03-02T12:01:00.000000+00:00", "air_temperature": 99.0},
+    ])
+    control = pd.DataFrame(columns=["event_id", "source_type", "source_time_kind", "source_timestamp"])
+
+    result = attach_temporal_features(cutoffs, weather, control, {}).iloc[0]
+
+    assert result.weather_air_temperature_c == 20.0
+    assert result.weather_age_s == 30.0
+
+
+def test_paired_ablation_bootstrap_clusters_cutoffs_by_race():
+    race_metrics = [
+        {"event_id": event, "log_loss": base_loss, "multiclass_brier": 0.5,
+         "top1_accuracy": 0.5, "top3_accuracy": 0.9}
+        for event, base_loss in (("a", 1.2), ("b", 1.0), ("c", 0.8))
+    ]
+    improved = [{**row, "log_loss": row["log_loss"] - 0.1} for row in race_metrics]
+    rows = []
+    for cutoff in (5, 10):
+        rows.extend([
+            {"cutoff_lap": cutoff, "model": "logistic", "calibration": "none",
+             "ablation": "strategy_adds_tyres_pits", "race_level_metrics": race_metrics},
+            {"cutoff_lap": cutoff, "model": "logistic", "calibration": "none",
+             "ablation": "weather_adds", "race_level_metrics": improved},
+        ])
+
+    result = paired_ablation_comparisons(rows, bootstrap_draws=100)[0]
+
+    assert result["eligible_races"] == 3
+    assert result["delta_log_loss"] == pytest.approx(-0.1)
+    assert result["delta_log_loss_race_cluster_bootstrap_95ci"] == pytest.approx([-0.1, -0.1])
+
+
+def test_cutoff_clock_builder_excludes_individually_misaligned_openf1_lap(tmp_path):
+    archive_root = tmp_path / "archive_laps"
+    intervals_root = tmp_path / "intervals"
+    detail_root = tmp_path / "openf1"
+    archive_2023 = archive_root / "season=2023" / "round=01" / "laps.json"
+    archive_2023.parent.mkdir(parents=True)
+    detail_path = detail_root / "2023" / "999.json"
+    detail_path.parent.mkdir(parents=True)
+    archive_rows, openf1_rows = [], []
+    start = pd.Timestamp("2023-03-01T00:00:00Z")
+    for lap in range(1, 52):
+        archive_start = lap * 90_000_000_000
+        archive_rows.append({"driver": "44", "lap": lap, "start_ns": archive_start, "end_ns": archive_start + 90_000_000_000})
+        lap_start = start + pd.to_timedelta(lap * 90 + (2 if lap == 51 else 0), unit="s")
+        openf1_rows.append({
+            "driver_number": 44, "lap_number": lap,
+            "date_start": lap_start.isoformat(), "lap_duration": 90.0,
+        })
+    archive_2023.write_text(json.dumps(archive_rows))
+    (intervals_root).mkdir()
+    (intervals_root / "manifest.json").write_text(json.dumps({"sessions": []}))
+    (detail_path).write_text(json.dumps({"session": {"session_key": 999}, "endpoints": {"laps": {"records": openf1_rows}}}))
+    stints_path = tmp_path / "stints.parquet"
+    pd.DataFrame([{"session_key": 999, "event_id": "2023-01", "season": 2023, "round": 1}]).to_parquet(stints_path)
+    driver_map = pd.DataFrame([{"event_id": "2023-01", "driver_number": 44, "driver_id": "alpha"}])
+
+    cutoffs, alignment = build_cutoff_times(driver_map, archive_root, intervals_root, detail_root, stints_path)
+
+    assert alignment["2023-01"] == pytest.approx(0.0)
+    assert cutoffs.loc[cutoffs.cutoff_lap.eq(1), "cutoff_utc"].notna().all()
+    assert cutoffs.loc[cutoffs.cutoff_lap.eq(51), "cutoff_utc"].isna().all()
