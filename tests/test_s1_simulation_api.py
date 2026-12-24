@@ -1,6 +1,7 @@
 import json
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from api import main
@@ -149,6 +150,39 @@ def test_s1_does_not_exclude_when_race_driver_number_is_ambiguous(monkeypatch, t
 
     assert response.status_code == 422
     assert "retirement or timing gap cannot be resolved" in response.json()["detail"]
+
+
+def test_stale_nonfinisher_inference_is_an_opt_in_research_sensitivity(monkeypatch, tmp_path):
+    snapshot = _install(monkeypatch, tmp_path)
+    snapshot["drivers"][1]["completed_lap"] = 2
+
+    result = s1_simulation.simulate_replay_s1(
+        year=2024, event="Bahrain Grand Prix", round_number=1,
+        lap=5, seed=7, samples=100, stale_state_policy="infer_nonfinisher",
+    )
+
+    assert result["model_version"] == "s1-linear-pace-tyre-v4-stale-sensitivity"
+    assert result["stale_state_policy"] == "infer_nonfinisher"
+    assert [row["driver_id"] for row in result["results"]] == ["ver"]
+    assert result["excluded_drivers"] == [{
+        "driver_id": "per", "driver_number": 11,
+        "status": "inferred_nonfinisher_for_sensitivity_only",
+        "evidence": {
+            "cutoff_lap": 5, "completed_lap": 2,
+            "reported_laps_behind": 0,
+            "rule": "reported_laps_behind_missing_or_cutoff_gap_exceeds_reported_lap_deficit",
+        },
+    }]
+    assert any("Research sensitivity only" in assumption for assumption in result["assumptions"])
+
+
+def test_unknown_stale_state_policy_is_rejected(monkeypatch, tmp_path):
+    _install(monkeypatch, tmp_path)
+    with pytest.raises(s1_simulation.SimulationInputError, match="stale_state_policy"):
+        s1_simulation.simulate_replay_s1(
+            year=2024, event="Bahrain Grand Prix", round_number=1,
+            lap=5, seed=7, samples=100, stale_state_policy="guess",
+        )
 
 
 def test_s1_api_rejects_insufficient_history_without_fabricating_a_profile(monkeypatch, tmp_path):
