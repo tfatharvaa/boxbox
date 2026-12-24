@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added TracingInsights/FastF1 race timing, tyre, weather, race-control and status records for all 38 races in 2019–2020, plus F1Archive interval feeds for every race from 2019–2022. The versioned lap-state table now covers all seasons with supported sectors and tyres; the temporal table has 4.2 million timestamped intervals and observed weather, race-control and status records across 2019–2026. ERA5 remains a separate modeled weather supplement. Raw source files remain local and ignored.
+- Added F1Archive race-lap tables for 175/175 races as local, ignored source inputs with per-file hashes. The v6 lap-state build now populates sectors, compound and tyre age on more rows and direct lap-level status on 193,415/193,676 rows. Existing OpenF1, FastF1 and TracingInsights values remain higher priority; remaining source nulls and unmatched keys are documented.
+- Added B-004 cutoff-safe lap-state feature snapshots and a validation-only comparison across logistic regression, histogram gradient boosting, random forest, and XGBoost with three feature ablations. Validation uses 2024 only; no model is selected. Weather/race-control alignment, calibration, and race-cluster uncertainty remain open.
+- Added top-3 and 10-bin calibration diagnostics plus deterministic 2,000-draw race-cluster bootstrap intervals to the B-004 validation report. Merged completed PRs #5, #7, #9, and #11 into `main`; task issues #6, #8, and #10 closed automatically, and merged topic branches were deleted.
+- Expanded B-004 feature engineering with position gain, gap/pace trends, sector variability, compound indicators, and strategy-history groups; added an XGBoost pairwise ranker and per-candidate runtimes.
+- Added chronological Platt calibration: train base models on 2019–2022, fit calibrators on 2023, and evaluate on 2024. Calibration modestly improved Brier/ECE but worsened log loss; no adoption.
+- Added verified lap-cutoff clock bridges for observed weather and race-control features, with per-event/per-lap rejection of misaligned timestamps. Expanded B-004 to seven feature groups and paired race-cluster ablation intervals; weather and race-control gains were mixed, so no model or temporal feature group is adopted. The 2025–2026 test seasons remain unread.
+
+## Unreleased
+
 - Added the v2 roadmap, stage gates, engineering specifications, contribution workflow, and Stage 0 inventory.
 
 ## v1.0.0
