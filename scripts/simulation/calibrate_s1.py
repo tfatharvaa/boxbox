@@ -150,7 +150,7 @@ def calibrate(
         "cutoff_lap": cutoff,
         "samples": samples,
         "seed": seed,
-        "model_version": "s1-linear-pace-tyre-v2",
+        "model_version": "s1-linear-pace-tyre-v3",
         "training_years": [train_years.start, train_years.stop - 1],
         "evaluation_years": [evaluation_years.start, evaluation_years.stop - 1],
         "temperature": temperature,
