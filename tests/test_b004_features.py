@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 from scripts.models.build_b004_features import FEATURES, build_features
-from scripts.models.evaluate_b004_models import race_metrics
+from scripts.models.evaluate_b004_models import fit_platt_calibrator, race_metrics
 
 
 def test_features_use_only_rows_through_cutoff_and_keep_final_label_separate():
@@ -60,3 +60,11 @@ def test_model_metrics_include_race_bootstrap_uncertainty_and_calibration_diagno
     assert result["calibration_status"] == "diagnostic_only_uncalibrated"
     assert len(result["log_loss_race_bootstrap_95ci"]) == 2
     assert result == race_metrics(frame, [0.8, 0.2, 0.9, 0.1, 0.6, 0.4, 0.7, 0.3], seed=3, bootstrap_draws=100)
+
+
+def test_platt_calibrator_fits_only_supplied_chronological_scores():
+    logits = [-2.0, -1.0, -0.5, 0.2, 1.0, 2.0, 2.5, -1.5]
+    labels = [0, 0, 0, 0, 1, 1, 1, 0]
+    model = fit_platt_calibrator(logits, labels, seed=7)
+    probabilities = model.predict_proba([[-1.0], [1.0]])[:, 1]
+    assert probabilities[0] < 0.5 < probabilities[1]
