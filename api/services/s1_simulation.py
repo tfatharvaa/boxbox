@@ -101,6 +101,11 @@ def _validate_inputs(
             raise SimulationInputError(f"{driver_id} lap deficit must be a whole number")
         if laps_behind < 0:
             raise SimulationInputError(f"{driver_id} lap deficit cannot be negative")
+        if cutoff_lap - completed_lap > laps_behind:
+            raise SimulationInputError(
+                f"{driver_id} state is behind the cutoff beyond its reported lap deficit; "
+                "retirement or timing gap cannot be resolved"
+            )
 
         stops = sorted(pit_plan.get(driver_id, []), key=lambda stop: stop.lap)
         last_stop_lap = cutoff_lap
