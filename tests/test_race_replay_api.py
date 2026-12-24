@@ -1,6 +1,7 @@
 import json
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from api import main
@@ -98,11 +99,58 @@ def test_replay_snapshot_uses_each_driver_latest_row_at_or_before_cutoff(monkeyp
     assert payload["drivers"][1]["tyre_age"] == 1
     assert payload["events"] == [
         {"lap": 1, "kind": "race_control", "message": "Yellow flag", "status": None,
-         "flag": "YELLOW", "source": "test", "source_time_kind": "reported_lap"},
+         "flag": "YELLOW", "source": "test", "source_time_kind": "reported_lap",
+         "source_timestamp": None, "driver_number": None, "source_type": "observed_session"},
         {"lap": 2, "kind": "track_status", "message": "All clear", "status": "1",
-         "flag": None, "source": "test", "source_time_kind": "reported_lap"},
+         "flag": None, "source": "test", "source_time_kind": "reported_lap",
+         "source_timestamp": None, "driver_number": None, "source_type": "observed_session"},
     ]
     assert payload["event_data_available"] is True
+
+
+@pytest.mark.parametrize(
+    "row,expected_number,expected_message",
+    [
+        (
+            {"season": 2024, "round": 1, "event_id": "2024-01", "lap_number": 1,
+             "category": "CarEvent", "message": "CAR 11 (PER) WITHDRAWN",
+             "driver_number": 11, "date": "2024-03-02T14:00:00Z",
+             "source": "OpenF1", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            11, "CAR 11 (PER) WITHDRAWN",
+        ),
+        (
+            {"season": 2024, "round": 1, "event_id": "2024-01", "Lap": 1,
+             "Category": "CarEvent", "Message": "CAR 11 (PER) WITHDRAWN",
+             "RacingNumber": "11", "Date": "2024-03-02T14:00:00Z",
+             "source": "FastF1", "source_type": "observed_session",
+             "source_time_kind": "utc_timestamp"},
+            11, "CAR 11 (PER) WITHDRAWN",
+        ),
+    ],
+)
+def test_replay_normalizes_openf1_and_fastf1_event_schemas(
+    monkeypatch, tmp_path, row, expected_number, expected_message,
+):
+    _install_fixture(monkeypatch, tmp_path)
+    temporal_dir = tmp_path / "temporal-v7-fixture"
+    _write_dataset(temporal_dir, "race-temporal-data-v7-fixture", {
+        "race_control_events/season=2024/part.parquet": pd.DataFrame([row]),
+        "track_status/season=2024/part.parquet": pd.DataFrame([
+            {"season": 2024, "round": 1, "event_id": "2024-01", "lap": 1,
+             "status": "1", "message": "All clear", "source": "test",
+             "source_type": "observed_session", "source_time_kind": "reported_lap"},
+        ]),
+    })
+
+    snapshot = race_replay.get_replay_state(2024, "Bahrain Grand Prix", 2)
+
+    assert snapshot["event_data_available"] is True
+    race_control_event = next(event for event in snapshot["events"] if event["kind"] == "race_control")
+    assert race_control_event["lap"] == 1
+    assert race_control_event["driver_number"] == expected_number
+    assert race_control_event["message"] == expected_message
+    assert race_control_event["source_timestamp"] == "2024-03-02T14:00:00Z"
 
 
 def test_replay_rejects_missing_race_and_future_lap(monkeypatch, tmp_path):
