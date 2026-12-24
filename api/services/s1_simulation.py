@@ -1,0 +1,355 @@
+"""Deterministic Monte Carlo race continuations for the S1 product slice.
+
+This module intentionally models only per-driver pace variation, linear tyre
+degradation, explicit scheduled pit loss, and remaining race distance. S2
+interactions such as traffic, weather and safety cars are outside this model.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import duckdb
+
+from api.services.race_replay import _lap_dataset, get_replay_state
+
+MIN_SAMPLES = 100
+MAX_SAMPLES = 10_000
+
+
+class SimulationInputError(ValueError):
+    """The selected cutoff does not contain enough supported inputs."""
+
+
+@dataclass(frozen=True)
+class PitStop:
+    lap: int
+    loss_s: float
+    compound: str | None = None
+    pace_delta_s: float | None = None
+    degradation_s_per_lap: float | None = None
+
+
+def _finite_number(value: Any, field: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise SimulationInputError(f"{field} must be a finite number") from error
+    if not np.isfinite(number):
+        raise SimulationInputError(f"{field} must be a finite number")
+    return number
+
+
+def _validate_inputs(
+    drivers: list[dict[str, Any]],
+    *,
+    cutoff_lap: int,
+    max_lap: int,
+    seed: int,
+    samples: int,
+    pit_plan: dict[str, list[PitStop]],
+) -> list[dict[str, Any]]:
+    if not drivers:
+        raise SimulationInputError("at least one driver is required")
+    if cutoff_lap < 1 or max_lap < cutoff_lap:
+        raise SimulationInputError("race distance must be at or after the selected cutoff")
+    if not MIN_SAMPLES <= samples <= MAX_SAMPLES:
+        raise SimulationInputError(f"samples must be between {MIN_SAMPLES} and {MAX_SAMPLES}")
+    if not 0 <= seed <= 2**32 - 1:
+        raise SimulationInputError("seed must be between 0 and 4294967295")
+
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for driver in drivers:
+        driver_id = str(driver.get("driver_id", ""))
+        if not driver_id or driver_id in seen:
+            raise SimulationInputError("driver IDs must be present and unique")
+        seen.add(driver_id)
+        completed_lap = int(driver.get("completed_lap", 0))
+        if completed_lap < 1 or completed_lap > cutoff_lap:
+            raise SimulationInputError(f"{driver_id} has an invalid completed lap")
+        pace = _finite_number(driver.get("pace_lap_time_s"), f"{driver_id} pace")
+        sigma = _finite_number(driver.get("pace_sigma_s"), f"{driver_id} pace variation")
+        degradation = _finite_number(
+            driver.get("degradation_s_per_lap"), f"{driver_id} tyre degradation"
+        )
+        if pace <= 0 or sigma < 0 or degradation < 0:
+            raise SimulationInputError(f"{driver_id} pace inputs are outside valid ranges")
+        tyre_age = _finite_number(driver.get("tyre_age"), f"{driver_id} tyre age")
+        if tyre_age < 0:
+            raise SimulationInputError(f"{driver_id} tyre age cannot be negative")
+        gap = _finite_number(driver.get("gap_to_leader_s"), f"{driver_id} leader gap")
+        if gap < 0:
+            raise SimulationInputError(f"{driver_id} leader gap cannot be negative")
+        laps_behind_value = _finite_number(
+            driver.get("laps_behind_leader"), f"{driver_id} lap deficit"
+        )
+        laps_behind = int(laps_behind_value)
+        if laps_behind != laps_behind_value:
+            raise SimulationInputError(f"{driver_id} lap deficit must be a whole number")
+        if laps_behind < 0:
+            raise SimulationInputError(f"{driver_id} lap deficit cannot be negative")
+
+        stops = sorted(pit_plan.get(driver_id, []), key=lambda stop: stop.lap)
+        last_stop_lap = cutoff_lap
+        current_compound = driver.get("compound")
+        current_degradation = degradation
+        for stop in stops:
+            if stop.lap <= last_stop_lap or stop.lap > max_lap:
+                raise SimulationInputError(
+                    f"{driver_id} pit stops must be ordered after the cutoff and within race distance"
+                )
+            if not np.isfinite(stop.loss_s) or stop.loss_s <= 0:
+                raise SimulationInputError("each planned pit stop needs a positive explicit loss")
+            if stop.degradation_s_per_lap is not None and (
+                not np.isfinite(stop.degradation_s_per_lap) or stop.degradation_s_per_lap < 0
+            ):
+                raise SimulationInputError("pit stop tyre degradation cannot be negative")
+            if stop.compound and stop.compound.casefold() != str(current_compound or "").casefold():
+                if stop.pace_delta_s is None or stop.degradation_s_per_lap is None:
+                    raise SimulationInputError(
+                        "a new compound needs explicit pace and degradation adjustments"
+                    )
+                if not np.isfinite(stop.pace_delta_s):
+                    raise SimulationInputError("compound pace adjustment must be finite")
+                current_compound = stop.compound
+                current_degradation = stop.degradation_s_per_lap
+            last_stop_lap = stop.lap
+        normalized.append({
+            "driver_id": driver_id,
+            "completed_lap": completed_lap,
+            "position": int(driver.get("position") or 10_000),
+            "pace": pace,
+            "sigma": sigma,
+            "degradation": degradation,
+            "tyre_age": tyre_age,
+            "gap": gap,
+            "laps_behind": laps_behind,
+            "pit_stops": stops,
+            "compound": driver.get("compound"),
+            "fresh_pace": pace - degradation * tyre_age,
+        })
+    unknown_drivers = set(pit_plan) - seen
+    if unknown_drivers:
+        raise SimulationInputError("pit plan contains a driver absent from the cutoff snapshot")
+    return normalized
+
+
+def simulate_s1(
+    drivers: list[dict[str, Any]],
+    *,
+    cutoff_lap: int,
+    max_lap: int,
+    seed: int,
+    samples: int = 1_000,
+    pit_plan: dict[str, list[PitStop]] | None = None,
+) -> dict[str, Any]:
+    """Simulate an S1 continuation using only caller-supplied cutoff state.
+
+    The RNG draws one fixed sample-by-driver-by-lap noise tensor. Reusing the
+    same seed and driver order across scenario calls gives common random numbers.
+    Drivers retain any lap deficit already present at the cutoff; S1 does not
+    model overtaking mechanics or retirement hazards.
+    """
+    pit_plan = pit_plan or {}
+    normalized = _validate_inputs(
+        drivers,
+        cutoff_lap=cutoff_lap,
+        max_lap=max_lap,
+        seed=seed,
+        samples=samples,
+        pit_plan=pit_plan,
+    )
+    first_future_lap = min(int(driver["completed_lap"]) for driver in normalized) + 1
+    future_laps = max_lap - first_future_lap + 1
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(
+        0.0,
+        np.asarray([driver["sigma"] for driver in normalized])[None, :, None],
+        size=(samples, len(normalized), future_laps),
+    )
+    total_times = np.zeros((samples, len(normalized)), dtype=np.float64)
+    completed_laps = np.asarray(
+        [driver["completed_lap"] for driver in normalized], dtype=np.int64
+    )
+
+    for driver_index, driver in enumerate(normalized):
+        total_times[:, driver_index] = driver["gap"]
+        tyre_age = driver["tyre_age"]
+        current_compound = driver["compound"]
+        current_fresh_pace = driver["fresh_pace"]
+        current_degradation = driver["degradation"]
+        stops_by_lap = {stop.lap: stop for stop in driver["pit_stops"]}
+        first_lap = driver["completed_lap"] + 1
+        for offset, lap in enumerate(range(first_lap, max_lap + 1), start=first_lap - first_future_lap):
+            stop = stops_by_lap.get(lap)
+            if stop is not None:
+                total_times[:, driver_index] += stop.loss_s
+                tyre_age = 0.0
+                if stop.compound and stop.compound.casefold() != str(current_compound or "").casefold():
+                    current_fresh_pace = driver["fresh_pace"] + float(stop.pace_delta_s)
+                    current_degradation = float(stop.degradation_s_per_lap)
+                    current_compound = stop.compound
+            tyre_age += 1.0
+            lap_time = (
+                current_fresh_pace
+                + current_degradation * tyre_age
+                + noise[:, driver_index, offset]
+            )
+            total_times[:, driver_index] += np.maximum(lap_time, 1.0)
+
+    finish_laps = max_lap - np.asarray(
+        [driver["laps_behind"] for driver in normalized], dtype=np.int64
+    )
+    # Stable source position breaks exact ties and makes output ordering
+    # deterministic without inventing a random tie-breaker.
+    source_positions = np.asarray(
+        [int(driver.get("position") or 10_000) for driver in normalized], dtype=np.int64
+    )
+    finish_laps_by_sample = np.broadcast_to(finish_laps, total_times.shape)
+    source_positions_by_sample = np.broadcast_to(source_positions, total_times.shape)
+    order = np.lexsort(
+        (source_positions_by_sample, total_times, -finish_laps_by_sample), axis=1
+    )
+    positions = np.empty_like(order)
+    positions[np.arange(samples)[:, None], order] = np.arange(1, len(normalized) + 1)
+
+    results = []
+    for index, driver in enumerate(normalized):
+        place = positions[:, index]
+        results.append({
+            "driver_id": driver["driver_id"],
+            "win_probability": float(np.mean(place == 1)),
+            "podium_probability": float(np.mean(place <= min(3, len(normalized)))),
+            "expected_finish_position": float(np.mean(place)),
+            "remaining_time_distribution_s": {
+                "p10": float(np.quantile(total_times[:, index], 0.10)),
+                "p50": float(np.quantile(total_times[:, index], 0.50)),
+                "p90": float(np.quantile(total_times[:, index], 0.90)),
+            },
+            "finish_position_distribution": {
+                "p10": float(np.quantile(place, 0.10)),
+                "p50": float(np.quantile(place, 0.50)),
+                "p90": float(np.quantile(place, 0.90)),
+            },
+        })
+    return {
+        "seed": int(seed),
+        "samples": samples,
+        "cutoff_lap": cutoff_lap,
+        "max_lap": max_lap,
+        "results": results,
+        "assumptions": [
+            "Pace variation is independent normal noise estimated from cutoff-era clean laps.",
+            "Tyre degradation is a linear non-negative slope estimated from the current stint.",
+            "Each driver keeps their cutoff lap deficit; S1 has no traffic or overtake model.",
+            "Retirement risk is not modeled; all drivers present at cutoff continue to race.",
+            "Planned stops use explicit pit loss; compound changes require explicit pace and degradation adjustments.",
+        ],
+    }
+
+
+def _driver_profile(history: list[dict[str, Any]], driver: dict[str, Any]) -> dict[str, Any]:
+    """Estimate race pace parameters from same-stint, pre-cutoff clean laps."""
+    current_stint = driver.get("stint_number")
+    rows = [row for row in history if int(row["lap_number"]) <= int(driver["completed_lap"])]
+    if current_stint is not None:
+        same_stint = [row for row in rows if row.get("stint_number") == current_stint]
+        if same_stint:
+            rows = same_stint
+    rows = [
+        row for row in rows
+        if row.get("lap_time") is not None
+        and np.isfinite(float(row["lap_time"]))
+        and not (row.get("pit_stop_count_on_lap") or 0)
+        and (row.get("track_status_code") in (None, "", "1", 1, 1.0))
+    ]
+    rows = sorted(rows, key=lambda row: int(row["lap_number"]))[-8:]
+    if len(rows) < 2:
+        raise SimulationInputError(
+            f"{driver['driver_id']} needs at least two clean same-stint laps for S1 pace"
+        )
+    lap_times = np.asarray([float(row["lap_time"]) for row in rows], dtype=np.float64)
+    pace = float(np.median(lap_times[-4:]))
+    ages = np.asarray([
+        float(row["tyre_age"]) if row.get("tyre_age") is not None
+        else float(row["lap_number"] - rows[0]["lap_number"] + 1)
+        for row in rows
+    ], dtype=np.float64)
+    if len(rows) >= 3 and np.ptp(ages) > 0:
+        slope, intercept = np.polyfit(ages, lap_times, 1)
+        degradation = float(np.clip(slope, 0.0, 0.15))
+        residuals = lap_times - (intercept + slope * ages)
+        sigma = float(np.std(residuals, ddof=1))
+    else:
+        degradation = 0.0
+        sigma = float(np.std(lap_times, ddof=1))
+    return {
+        "pace_lap_time_s": pace,
+        "pace_sigma_s": sigma,
+        "degradation_s_per_lap": degradation,
+        "observations": len(rows),
+        "compound": driver.get("compound"),
+    }
+
+
+def simulate_replay_s1(
+    *,
+    year: int,
+    event: str,
+    lap: int,
+    seed: int,
+    samples: int,
+    round_number: int | None = None,
+    pit_plan: dict[str, list[PitStop]] | None = None,
+) -> dict[str, Any]:
+    """Build a strictly pre-cutoff S1 input profile and run the simulation."""
+    snapshot = get_replay_state(year, event, lap, round_number)
+    directory, version = _lap_dataset()
+    query = """
+        SELECT driver_id, lap_number, lap_time, tyre_age, stint_number, compound,
+               pit_stop_count_on_lap, track_status_code
+        FROM read_parquet(?)
+        WHERE event_id = ? AND lap_number <= ?
+        ORDER BY driver_id, lap_number
+    """
+    try:
+        with duckdb.connect(database=":memory:") as connection:
+            rows = connection.execute(
+                query, [str(directory / "lap_state.parquet"), snapshot["event_id"], lap]
+            ).fetchdf().to_dict(orient="records")
+    except (duckdb.Error, OSError) as error:
+        raise SimulationInputError("cutoff lap history is unavailable for S1") from error
+    history_by_driver: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        history_by_driver.setdefault(str(row["driver_id"]), []).append(row)
+
+    profiles = []
+    for driver in snapshot["drivers"]:
+        profile = _driver_profile(history_by_driver.get(driver["driver_id"], []), driver)
+        profiles.append({
+            **driver,
+            **profile,
+        })
+    result = simulate_s1(
+        profiles,
+        cutoff_lap=lap,
+        max_lap=snapshot["max_lap"],
+        seed=seed,
+        samples=samples,
+        pit_plan=pit_plan,
+    )
+    result.update({
+        "year": year,
+        "round": snapshot["round"],
+        "event": event,
+        "event_id": snapshot["event_id"],
+        "dataset_version": version,
+        "model_version": "s1-linear-pace-tyre-v1",
+        "pace_profile_observations": {
+            driver["driver_id"]: driver["observations"] for driver in profiles
+        },
+    })
+    return result
