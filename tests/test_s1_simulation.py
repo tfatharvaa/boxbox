@@ -62,10 +62,12 @@ def test_each_driver_simulates_only_the_laps_remaining_from_its_own_state():
         "completed_lap": 4,
         "pace_sigma_s": 0.0,
         "degradation_s_per_lap": 0.0,
+        "laps_behind_leader": 1,
     }
     two_laps = simulate_s1([driver], cutoff_lap=5, max_lap=6, seed=2, samples=100)
     three_laps = simulate_s1(
-        [driver | {"completed_lap": 3}], cutoff_lap=5, max_lap=6, seed=2, samples=100,
+        [driver | {"completed_lap": 3, "laps_behind_leader": 2}],
+        cutoff_lap=5, max_lap=6, seed=2, samples=100,
     )
 
     two_lap_time = two_laps["results"][0]["remaining_time_distribution_s"]["p50"]
@@ -91,6 +93,15 @@ def test_cutoff_lap_deficit_is_retained_and_finish_order_is_valid():
     assert result["results"][1]["expected_finish_position"] == 2.0
     assert sum(row["expected_finish_position"] for row in result["results"]) == 3.0
     assert any("Retirement risk is not modeled" in item for item in result["assumptions"])
+
+
+def test_unresolved_stale_state_is_rejected_instead_of_counted_as_a_finisher():
+    stalled_driver = _drivers()[1] | {"completed_lap": 2, "laps_behind_leader": 0}
+    with pytest.raises(SimulationInputError, match="retirement or timing gap cannot be resolved"):
+        simulate_s1(
+            [_drivers()[0], stalled_driver],
+            cutoff_lap=5, max_lap=10, seed=1, samples=100,
+        )
 
 
 @pytest.mark.parametrize("overrides", [
