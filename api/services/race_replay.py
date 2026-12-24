@@ -153,12 +153,11 @@ def _cutoff_events(
     if temporal_dir is None:
         return [], False
     collected: list[dict[str, Any]] = []
-    table_available = False
+    event_rows_available = False
     for table, kind in (("race_control_events", "race_control"), ("track_status", "track_status")):
         paths = sorted((temporal_dir / table / f"season={year}").glob("part.parquet"))
         if not paths:
             continue
-        table_available = True
         try:
             frame = pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
         except (OSError, ValueError) as error:
@@ -166,6 +165,7 @@ def _cutoff_events(
         if not {"event_id", "lap"} <= set(frame.columns):
             continue
         event_rows = frame.loc[frame.event_id.astype("string").eq(event_id)].copy()
+        event_rows_available = event_rows_available or not event_rows.empty
         event_rows["_reported_lap"] = pd.to_numeric(event_rows["lap"], errors="coerce")
         event_rows = event_rows.loc[
             event_rows["_reported_lap"].notna()
@@ -187,7 +187,7 @@ def _cutoff_events(
                 "source_time_kind": _safe_value(row.get("source_time_kind")),
             })
     collected.sort(key=lambda event: (event["lap"], event["kind"], event["message"] or ""))
-    return collected, table_available
+    return collected, event_rows_available
 
 
 def get_replay_state(
