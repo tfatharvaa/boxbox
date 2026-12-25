@@ -6,6 +6,7 @@
 - Added a research-only retrospective stale-state audit and opt-in inference sensitivity evaluator; the runtime continues to reject unresolved stale states.
 - Added a 0.75 s/lap pace-uncertainty floor for short-history profiles, versioned as S1 v4. It reduces zero-probability outcomes but does not improve top-1 versus the cutoff leader; C-002 remains open.
 - Removed the frontend's build-time Google Font fetch so production builds do not depend on an external font stylesheet; the app uses the existing font-name fallbacks.
+- Added a cutoff-only alternate-compound pit sensitivity evaluator requiring paired same-race compound profiles; the small 2023–2024 evaluation reduced top-1 and worsened proper scores, so the scenario is not adopted.
 
 - Added a reproducible fixed-policy S1 pit sensitivity evaluator and recorded aggregate and season-level evidence. Results remain diagnostic; no pit-loss default or strategy model is adopted.
 
