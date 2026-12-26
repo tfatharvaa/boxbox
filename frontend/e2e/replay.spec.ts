@@ -74,6 +74,29 @@ for (const width of [390, 1366]) {
     await page.getByRole("slider").press("ArrowRight");
     await expect(page.getByText(/Branch from lap 11 /)).toBeVisible();
     await expect(page.getByText(/Adjusted loss/)).toHaveCount(0);
+    await page.getByRole("button", { name: "Restart replay" }).click();
+    await expect(page.getByText(/Branch from lap 10 /)).toBeVisible();
+    await page.getByLabel("Playback speed").selectOption("4");
+    await page.clock.install();
+    const blocked = page.waitForRequest(/replay\/state.*lap=11/);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/replay/state?*", async (route) => {
+      await gate;
+      await route.fulfill({ status: 404, json: { detail: "Unavailable" } });
+    });
+    await page.getByRole("button", { name: "Play replay" }).click();
+    await page.clock.fastForward(300);
+    await blocked;
+    await page.clock.fastForward(2000);
+    await expect(page.getByRole("slider")).toHaveValue("11");
+    release();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Play replay" }),
+    ).toBeDisabled();
   });
 }
 

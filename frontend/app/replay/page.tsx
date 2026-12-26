@@ -51,6 +51,7 @@ export default function ReplayPage() {
   const [loadedForecastStatus, setForecastStatus] = useState<
     "loading" | "ready" | "unavailable"
   >("loading");
+  const [speed, setSpeed] = useState(1);
   const [playing, setPlaying] = useState(false);
 
   const [snapshotKey, setSnapshotKey] = useState("");
@@ -109,6 +110,7 @@ export default function ReplayPage() {
       .catch(() => {
         if (controller.signal.aborted) return;
         setSnapshotKey(currentKey);
+        setPlaying(false);
         setSnapshot(null);
         setSnapshotError(
           "No complete timestamp-aligned snapshot is available for this lap. Try an earlier lap or another race.",
@@ -141,13 +143,13 @@ export default function ReplayPage() {
   }, [selectedRace]);
 
   useEffect(() => {
-    if (!playing || !selectedRace) return;
+    if (!playing || !selectedRace || !snapshot) return;
     const timer = window.setTimeout(() => {
       setLap(Math.min(lap + 1, selectedRace.max_lap));
       if (lap + 1 >= selectedRace.max_lap) setPlaying(false);
-    }, 900);
+    }, 900 / speed);
     return () => window.clearTimeout(timer);
-  }, [playing, selectedRace, lap]);
+  }, [playing, selectedRace, lap, snapshot, speed]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -160,7 +162,12 @@ export default function ReplayPage() {
         target?.isContentEditable
       )
         return;
-      if (event.code === "Space") {
+      if (
+        event.code === "Space" &&
+        selectedRace &&
+        lap < selectedRace.max_lap &&
+        stateStatus !== "unavailable"
+      ) {
         event.preventDefault();
         setPlaying((value) => !value);
       } else if (event.key === "ArrowLeft") {
@@ -175,7 +182,7 @@ export default function ReplayPage() {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedRace]);
+  }, [selectedRace, lap, stateStatus]);
 
   const lapForecasts = forecastRows.filter((row) => row.lap === lap);
 
@@ -257,7 +264,9 @@ export default function ReplayPage() {
                   className="min-w-20 rounded-lg bg-cyan-300 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-40"
                   onClick={() => setPlaying((value) => !value)}
                   disabled={
-                    !selectedRace || lap >= (selectedRace?.max_lap ?? 1)
+                    !selectedRace ||
+                    stateStatus === "unavailable" ||
+                    lap >= (selectedRace?.max_lap ?? 1)
                   }
                   aria-label={playing ? "Pause replay" : "Play replay"}
                 >
@@ -278,6 +287,34 @@ export default function ReplayPage() {
                   Next
                 </button>
               </div>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+              <label>
+                Playback speed
+                <select
+                  className="ml-2 rounded-lg border border-white/20 bg-slate-950 p-2"
+                  value={speed}
+                  onChange={(e) => setSpeed(Number(e.target.value))}
+                >
+                  {[0.5, 1, 2, 4].map((rate) => (
+                    <option key={rate} value={rate}>
+                      {rate}×
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={!selectedRace}
+                className="rounded-lg border border-white/15 px-3 py-2"
+                aria-label="Restart replay"
+                onClick={() => {
+                  setPlaying(false);
+                  setLap(selectedRace?.default_lap ?? 1);
+                }}
+              >
+                Restart at lap {selectedRace?.default_lap ?? 1}
+              </button>
             </div>
             <input
               id="replay-lap"
