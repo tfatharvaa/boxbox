@@ -54,12 +54,12 @@ def load_dataset(lap: int) -> pd.DataFrame:
     return _checkpoint(path, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size).copy()
 
 
-@lru_cache(maxsize=5)
+@lru_cache(maxsize=len(CHECKPOINTS))
 def _checkpoint(path: Path, inode: int, modified: int, changed: int, size: int):
     return pd.read_csv(path)
 
 
-@lru_cache(maxsize=15)
+@lru_cache(maxsize=len(CHECKPOINTS) * len(MODELS))
 def _load_model(path: Path, modified_ns: int, size: int):
     del modified_ns, size
     model = joblib.load(path)

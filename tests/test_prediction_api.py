@@ -188,3 +188,15 @@ def test_checkpoint_cache_returns_private_frames(tmp_path, monkeypatch):
     other.write_text("year\n2024\n")
     other.replace(path)
     assert predictor.load_dataset(10).iloc[0].year == 2024
+
+
+def test_two_full_checkpoint_passes_read_each_csv_once(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(predictor, "get_dataset_path", lambda lap: tmp_path / str(lap))
+    for lap in predictor.CHECKPOINTS:
+        (tmp_path / str(lap)).write_text("year\n2024\n")
+    with patch.object(predictor.pd, "read_csv", wraps=predictor.pd.read_csv) as read:
+        for lap in predictor.CHECKPOINTS * 2:
+            predictor.load_dataset(lap)
+        assert read.call_count == len(predictor.CHECKPOINTS)
