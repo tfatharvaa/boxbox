@@ -58,3 +58,68 @@ export async function getReplayState(
   if (!res.ok) throw new Error("Failed to load this replay lap");
   return res.json();
 }
+
+type Scenario = {
+  dataset_version: string;
+  model_version: string;
+  event_id: string;
+  cutoff_lap: number;
+  cutoff_time_ns: number | null;
+  excluded_drivers: { driver_id: string }[];
+  results: {
+    driver_id: string;
+    expected_finish_position: number;
+    finish_position_distribution: { p10: number; p90: number };
+  }[];
+};
+
+export type StrategyOptions = {
+  driver: string;
+  lap: number;
+  loss: number;
+  samples: number;
+  seed: number;
+  compound?: string;
+  paceDelta?: number;
+  degradation?: number;
+  paceSigma?: number;
+  profileDegradation?: number;
+};
+
+export async function compareScenario(snapshot: ReplaySnapshot, options: StrategyOptions, signal: AbortSignal) {
+  const { driver, lap, loss, samples, seed, compound, paceDelta, degradation, paceSigma, profileDegradation } = options;
+  async function run(stop: boolean): Promise<Scenario> {
+    const response = await fetch(`${API_BASE}/simulate/s1`, {
+      method: "POST", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        year: snapshot.year, event: snapshot.event, round_number: snapshot.round,
+        lap: snapshot.lap, field_scope: "strict", seed, samples,
+        pit_stops: stop ? [{ driver_id: driver, lap, loss_s: loss,
+          ...(compound ? { compound, pace_delta_s: paceDelta, degradation_s_per_lap: degradation } : {}) }] : [],
+        profile_adjustments: stop && (paceSigma !== undefined || profileDegradation !== undefined) ? {
+          [driver]: {
+            ...(paceSigma !== undefined ? { pace_sigma_s: paceSigma } : {}),
+            ...(profileDegradation !== undefined ? { degradation_s_per_lap: profileDegradation } : {}),
+          },
+        } : {},
+      }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Check the stop settings.");
+    if (body.dataset_version !== snapshot.dataset_version || body.event_id !== snapshot.event_id ||
+        body.cutoff_lap !== snapshot.lap) throw new Error("Replay changed. Reload this lap.");
+    return body;
+  }
+  const baseline = await run(false);
+  const trial = await run(true);
+  const field = (value: Scenario) => JSON.stringify(value.results.map(r => r.driver_id));
+  if (baseline.model_version !== trial.model_version || field(baseline) !== field(trial) ||
+      baseline.cutoff_time_ns !== trial.cutoff_time_ns) throw new Error("Scenario inputs changed. Retry this comparison.");
+  const pair = [baseline, trial].map(value => {
+    const row = value.results.find(r => r.driver_id === driver);
+    if (!row) throw new Error("Choose a driver still in the simulation.");
+    return row;
+  });
+  return { pair, version: baseline.model_version, excluded: baseline.excluded_drivers, samples, seed,
+    dataset: baseline.dataset_version, cutoff: baseline.cutoff_time_ns, scenario: options };
+}

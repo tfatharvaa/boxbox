@@ -54,3 +54,37 @@ def test_f1archive_lap_supplement_converts_nanoseconds_and_retains_status(tmp_pa
     assert result.loc[0, "f1archive_compound"] == "MEDIUM"
     assert result.loc[0, "f1archive_tyre_age"] == 8
     assert result.loc[0, "f1archive_track_status"] == "12"
+
+
+def test_missing_text_sentinels_fall_through_to_valid_compound_and_status_sources():
+    base = pd.DataFrame([{
+        "season": 2023, "round": 1, "event_name": "Bahrain", "driver_id": "car",
+        "driver_number": 2, "lap_number": 1, "position": 1, "lap_time": 100.0,
+        "compound": None,
+    }])
+    gaps = derive_lap_line_gaps(base)
+    empty_open_laps = pd.DataFrame(columns=["event_id", "driver_number", "lap_number"])
+    empty_open_pits = pd.DataFrame(columns=["event_id", "driver_number", "lap_number"])
+    fast_laps = pd.DataFrame([{
+        "event_id": "2023-01", "driver_number": 2, "lap_number": 1,
+        "fastf1_compound": " UNKNOWN ", "fastf1_tyre_age": 2,
+        "fastf1_stint_number": 1, "fastf1_track_status": " None ",
+    }])
+    empty_jolpica = pd.DataFrame(columns=["event_id", "driver_id", "lap_number"])
+    empty_tyres = pd.DataFrame(columns=["season", "round", "driver_id", "lap_number", "compound", "tyre_age", "stint_number"])
+    empty_tracing = pd.DataFrame(columns=["event_id", "driver_number", "lap_number"])
+    f1archive = pd.DataFrame([{
+        "event_id": "2023-01", "driver_number": 2, "lap_number": 1,
+        "f1archive_compound": " wet ", "f1archive_tyre_age": 3,
+        "f1archive_track_status": " 1.0 ",
+    }])
+
+    result = build_lap_state(
+        base, gaps, empty_open_laps, empty_open_pits, fast_laps,
+        empty_jolpica, empty_tyres, empty_tracing, f1archive,
+    )
+
+    car = result.iloc[0]
+    assert car["compound"] == "WET"
+    assert car["compound_source"] == "F1Archive"
+    assert car["track_status_code"] == "1"

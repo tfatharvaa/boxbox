@@ -1,5 +1,6 @@
 "use client";
 
+import Guided from "./Guided";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { getReplayRaces, getReplayState, predictEnsemble } from "@/lib/api";
@@ -34,12 +35,20 @@ export default function ReplayPage() {
   const [races, setRaces] = useState<ReplayRace[]>([]);
   const [raceId, setRaceId] = useState("");
   const [lap, setLap] = useState(1);
-  const [snapshot, setSnapshot] = useState<ReplaySnapshot | null>(null);
+  const [loadedSnapshot, setSnapshot] = useState<ReplaySnapshot | null>(null);
+  const [snapshotError, setSnapshotError] = useState("");
   const [forecastRows, setForecastRows] = useState<EnsembleSummaryRow[]>([]);
   const [racesStatus, setRacesStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const [stateStatus, setStateStatus] = useState<"loading" | "ready" | "unavailable">("loading");
-  const [forecastStatus, setForecastStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [loadedStatus, setStateStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [loadedForecastStatus, setForecastStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [playing, setPlaying] = useState(false);
+
+  const [snapshotKey, setSnapshotKey] = useState("");
+  const [forecastKey, setForecastKey] = useState("");
+  const currentKey = raceId + "/" + lap;
+  const snapshot = snapshotKey === currentKey ? loadedSnapshot : null;
+  const stateStatus = snapshotKey === currentKey ? loadedStatus : "loading";
+  const forecastStatus = forecastKey === raceId ? loadedForecastStatus : "loading";
 
   const orderedRaces = useMemo(
     () => [...races].sort((a, b) => b.year - a.year || b.round - a.round),
@@ -53,10 +62,11 @@ export default function ReplayPage() {
       .then(({ races: loaded }) => {
         if (!active) return;
         setRaces(loaded);
-        const latest = [...loaded].sort((a, b) => b.year - a.year || b.round - a.round)[0];
-        if (latest) {
-          setRaceId(latest.event_id);
-          setLap(1);
+        const newestFirst = [...loaded].sort((a, b) => b.year - a.year || b.round - a.round);
+        const initial = newestFirst.find((race) => race.default_lap !== null) ?? newestFirst[0];
+        if (initial) {
+          setRaceId(initial.event_id);
+          setLap(initial.default_lap ?? 1);
         }
         setRacesStatus("ready");
       })
@@ -71,37 +81,38 @@ export default function ReplayPage() {
   useEffect(() => {
     if (!selectedRace) return;
     const controller = new AbortController();
-    // Fetch lifecycle is an external synchronization; expose loading while the request is pending.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setStateStatus("loading");
-    setSnapshot(null);
+
     getReplayState(selectedRace, lap, controller.signal)
       .then((state) => {
+        if (controller.signal.aborted) return;
+        setSnapshotKey(currentKey);
         setSnapshot(state);
+        setSnapshotError("");
         setStateStatus("ready");
       })
       .catch(() => {
         if (controller.signal.aborted) return;
+        setSnapshotKey(currentKey);
         setSnapshot(null);
+        setSnapshotError("No complete timestamp-aligned snapshot is available for this lap. Try an earlier lap or another race.");
         setStateStatus("unavailable");
       });
     return () => controller.abort();
-  }, [selectedRace, lap]);
+  }, [selectedRace, lap, currentKey]);
 
   useEffect(() => {
     if (!selectedRace) return;
     let active = true;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setForecastStatus("loading");
-    setForecastRows([]);
+
     predictEnsemble(selectedRace.year, selectedRace.event)
       .then((result: { summary?: EnsembleSummaryRow[] }) => {
         if (!active) return;
+        setForecastKey(selectedRace.event_id);
         setForecastRows(result.summary ?? []);
         setForecastStatus("ready");
       })
       .catch(() => {
-        if (active) setForecastStatus("unavailable");
+        if (active) { setForecastKey(selectedRace.event_id); setForecastStatus("unavailable"); }
       });
     return () => {
       active = false;
@@ -110,14 +121,11 @@ export default function ReplayPage() {
 
   useEffect(() => {
     if (!playing || !selectedRace) return;
-    const timer = window.setInterval(() => {
-      if (lap >= selectedRace.max_lap) {
-        setPlaying(false);
-        return;
-      }
-      setLap(lap + 1);
+    const timer = window.setTimeout(() => {
+      setLap(Math.min(lap + 1, selectedRace.max_lap));
+      if (lap + 1 >= selectedRace.max_lap) setPlaying(false);
     }, 900);
-    return () => window.clearInterval(timer);
+    return () => window.clearTimeout(timer);
   }, [playing, selectedRace, lap]);
 
   useEffect(() => {
@@ -168,7 +176,8 @@ export default function ReplayPage() {
               value={raceId}
               onChange={(event) => {
                 setRaceId(event.target.value);
-                setLap(1);
+                const selected = orderedRaces.find((race) => race.event_id === event.target.value);
+                setLap(selected?.default_lap ?? 1);
                 setPlaying(false);
               }}
               disabled={racesStatus !== "ready"}
@@ -217,7 +226,7 @@ export default function ReplayPage() {
         {racesStatus === "loading" && <p role="status" className="mt-6 text-slate-300">Loading installed races…</p>}
         {racesStatus === "unavailable" && <p role="alert" className="mt-6 rounded-xl border border-amber-300/30 bg-amber-300/10 p-4 text-amber-100">Race replay data is unavailable. Install one compatible race lap-state dataset.</p>}
         {stateStatus === "loading" && selectedRace && <p role="status" className="mt-6 text-slate-300">Loading lap {lap}…</p>}
-        {stateStatus === "unavailable" && <p role="alert" className="mt-6 rounded-xl border border-amber-300/30 bg-amber-300/10 p-4 text-amber-100">This lap snapshot could not be loaded.</p>}
+        {stateStatus === "unavailable" && <p role="alert" className="mt-6 rounded-xl border border-amber-300/30 bg-amber-300/10 p-4 text-amber-100">{snapshotError || "This lap snapshot could not be loaded."}</p>}
 
         {snapshot && (
           <>
@@ -225,6 +234,10 @@ export default function ReplayPage() {
               <p className="font-semibold">{snapshot.event} · {snapshot.year} · Lap {snapshot.lap}</p>
               <p className="text-xs text-slate-400">Dataset {snapshot.dataset_version}</p>
             </div>
+
+            {playing || snapshot.max_lap - lap < 2
+              ? <p className="mt-4 text-sm text-slate-300">Pause replay with at least two laps remaining to explore Strategy Lab.</p>
+              : <Guided key={snapshot.event_id + "-" + snapshot.lap} snapshot={snapshot} />}
 
             <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(280px,0.8fr)]">
               <section aria-labelledby="race-order-title" className="overflow-hidden rounded-2xl border border-white/10 bg-slate-900">

@@ -68,8 +68,10 @@ class S1SimulationRequest(BaseModel):
     lap: int = Field(ge=1)
     round_number: int | None = None
     seed: int = 0
+    field_scope: Literal["strict", "current_only"] = "strict"
     samples: int = Field(default=1_000, ge=100, le=10_000)
     pit_stops: list[S1PitStopRequest] = Field(default_factory=list)
+    profile_adjustments: dict[str, dict[str, float]] = Field(default_factory=dict)
 
 
 @app.exception_handler(RaceNotFoundError)
@@ -134,7 +136,9 @@ def simulate_s1_route(payload: S1SimulationRequest):
         round_number=payload.round_number,
         seed=payload.seed,
         samples=payload.samples,
+        stale_state_policy="current_only" if payload.field_scope == "current_only" else "reject",
         pit_plan=pit_plan,
+        profile_adjustments=payload.profile_adjustments,
     )
 
 

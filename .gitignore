@@ -17,6 +17,8 @@ node_modules/
 *.tsbuildinfo
 /F1_Code.zip
 /data/
+/F1-archive-P1/
+/F1-archive-P2/
 /results/**/*.pkl
 /results/**/*.joblib
 /cache/

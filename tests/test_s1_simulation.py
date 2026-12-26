@@ -5,6 +5,7 @@ from api.services.s1_simulation import (
     SimulationInputError,
     _driver_profile,
     _explicit_retirement_evidence,
+    _clean_laps,
     simulate_s1,
 )
 
@@ -24,6 +25,18 @@ def _drivers():
             "gap_to_leader_s": 1.2, "laps_behind_leader": 0,
         },
     ]
+
+
+def test_profile_clean_laps_require_explicit_green_status():
+    rows = [
+        {"lap_number": 1, "lap_time": 90.0, "pit_stop_count_on_lap": 0, "track_status_code": "1"},
+        {"lap_number": 2, "lap_time": 90.1, "pit_stop_count_on_lap": 0, "track_status_code": None},
+        {"lap_number": 3, "lap_time": 90.2, "pit_stop_count_on_lap": 0, "track_status_code": "None"},
+        {"lap_number": 4, "lap_time": 90.3, "pit_stop_count_on_lap": 0, "track_status_code": "4"},
+        {"lap_number": 5, "lap_time": 90.4, "pit_stop_count_on_lap": 1, "track_status_code": "1"},
+    ]
+
+    assert [row["lap_number"] for row in _clean_laps(rows, cutoff_lap=5)] == [1]
 
 
 def test_fixed_seed_repeats_and_changed_seed_changes_sampled_continuation():
@@ -264,3 +277,41 @@ def test_sample_count_is_bounded_and_driver_ids_must_be_unique():
         simulate_s1([duplicate, duplicate], cutoff_lap=5, max_lap=10, seed=1, samples=100)
     with pytest.raises(SimulationInputError, match="seed must be"):
         simulate_s1(_drivers(), cutoff_lap=5, max_lap=10, seed=-1, samples=100)
+
+
+def test_partial_pooling_preserves_pace_and_limits_short_stint_extrapolation():
+    from api.services.s1_simulation import _pool_slopes
+    rows = [dict(compound="HARD", observations=4, degradation_s_per_lap=v,
+                 pace_lap_time_s=90.) for v in (.01, .02, .02, .15)]
+    rows.append(dict(rows[0], compound="WET", degradation_s_per_lap=.14))
+    pooled = _pool_slopes(rows, 36)
+    assert pooled[3]["degradation_s_per_lap"] == pytest.approx(.033)
+    assert pooled[3]["pace_lap_time_s"] == 90
+    assert rows[3]["degradation_s_per_lap"] == .15
+    assert pooled[-1] == rows[-1]
+
+
+def test_two_prior_laps_estimate_spread_without_fitting_a_trend():
+    driver = dict(driver_id="a", completed_lap=4, compound="INTERMEDIATE", stint_number=2, tyre_age=2)
+    rows = [dict(driver_id="a", lap_number=i, lap_time=t, track_status_code="1",
+                 pit_stop_count_on_lap=0, compound="HARD" if i<3 else "INTERMEDIATE",
+                 stint_number=1 if i<3 else 2, tyre_age=1+(i-1)%2)
+            for i,t in enumerate([93,95,110,111],1)]
+    peers = [dict(rows[-1], driver_id=k, lap_number=i, tyre_age=i, lap_time=109+i*.02)
+             for k in "bcd" for i in range(1,4)]
+    profile = _driver_profile(rows, driver, peers)
+    assert profile["pace_sigma_s"] == pytest.approx(2**.5)
+    assert profile["pace_variation_source"] == "same_driver_prior_pair"
+    with pytest.raises(SimulationInputError, match="pace variation"):
+        _driver_profile(rows[1:]+[dict(rows[0],lap_number=5)],driver,peers)
+
+
+def test_common_clock_credits_partial_lap_and_allows_follower_to_win():
+    leader, follower = _drivers()
+    for driver in (leader, follower):
+        driver.update(pace_sigma_s=0, degradation_s_per_lap=0, elapsed_since_line_s=0)
+    follower.update(completed_lap=4, elapsed_since_line_s=88, pace_lap_time_s=89,
+                    laps_behind_leader=1)
+    result = simulate_s1([leader, follower], cutoff_lap=5, max_lap=8, seed=1)
+    assert result["results"][1]["remaining_time_distribution_s"]["p50"] == 268
+    assert result["results"][1]["win_probability"] == 1

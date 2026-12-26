@@ -81,7 +81,7 @@ def _lap_dataset() -> tuple[Path, str]:
     directory, version = _dataset_dir(
         exact_env="F1_RACE_LAP_STATE_DIR",
         root_env="F1_RACE_LAP_STATE_ROOT",
-        version_prefix="race-lap-state-v6-",
+        version_prefix="race-lap-state-v9-",
         required=True,
     )
     assert directory is not None and version is not None
@@ -128,8 +128,54 @@ def get_replay_races() -> list[dict[str, Any]]:
                 """,
                 [str(path)],
             ).fetchdf()
+            supported = connection.execute(
+                """
+                WITH laps AS (
+                    SELECT season, round, event_name, event_id, driver_id,
+                           try_cast(lap_number AS INTEGER) AS lap_number,
+                           try_cast(position AS DOUBLE) AS position,
+                           try_cast(f1archive_end_ns AS BIGINT) AS end_ns
+                    FROM read_parquet(?)
+                ), leaders AS (
+                    SELECT season, round, event_name, event_id, lap_number,
+                           min(end_ns) AS cutoff_ns
+                    FROM laps
+                    WHERE position = 1 AND end_ns IS NOT NULL
+                    GROUP BY season, round, event_name, event_id, lap_number
+                ), coverage AS (
+                    SELECT leaders.season, leaders.round, leaders.event_id,
+                           leaders.lap_number,
+                           count(DISTINCT laps.driver_id) FILTER (
+                               WHERE laps.lap_number <= leaders.lap_number
+                           ) AS expected_drivers,
+                           count(DISTINCT laps.driver_id) FILTER (
+                               WHERE laps.lap_number <= leaders.lap_number
+                                 AND laps.end_ns IS NOT NULL
+                                 AND laps.end_ns <= leaders.cutoff_ns
+                           ) AS aligned_drivers
+                    FROM leaders
+                    JOIN laps USING (season, round, event_id)
+                    GROUP BY leaders.season, leaders.round, leaders.event_id,
+                             leaders.lap_number
+                )
+                SELECT season, round, event_id,
+                       max(lap_number) FILTER (
+                           WHERE expected_drivers > 0
+                             AND expected_drivers = aligned_drivers
+                             AND lap_number BETWEEN 1 AND 10 -- prefer opening-phase strategy snapshots
+                       ) AS default_lap
+                FROM coverage
+                GROUP BY season, round, event_id
+                """,
+                [str(path)],
+            ).fetchdf()
     except (duckdb.Error, OSError) as error:
         raise ReplayDataUnavailable("installed lap-state table could not be read") from error
+    defaults = {
+        str(row.event_id): int(row.default_lap)
+        for row in supported.itertuples(index=False)
+        if pd.notna(row.default_lap)
+    }
     return [
         {
             "year": int(row.season),
@@ -138,6 +184,7 @@ def get_replay_races() -> list[dict[str, Any]]:
             "event_id": str(row.event_id),
             "max_lap": int(row.max_lap),
             "driver_count": int(row.driver_count),
+            "default_lap": defaults.get(str(row.event_id)),
             "dataset_version": version,
         }
         for row in rows.itertuples(index=False)
@@ -244,15 +291,8 @@ def get_replay_state(
                 raise ReplayNotFoundError(f"lap {lap} is outside the available race distance")
             frame = connection.execute(
                 """
-                SELECT * EXCLUDE (row_number_value)
-                FROM (
-                    SELECT *, row_number() OVER (
-                        PARTITION BY driver_id ORDER BY lap_number DESC
-                    ) AS row_number_value
-                    FROM read_parquet(?)
-                    WHERE event_id = ? AND lap_number <= ?
-                )
-                WHERE row_number_value = 1
+                SELECT * FROM read_parquet(?)
+                WHERE event_id = ? AND lap_number <= ?
                 """,
                 [str(table), event_id, lap],
             ).fetchdf()
@@ -263,6 +303,29 @@ def get_replay_state(
 
     if frame.empty:
         raise ReplayNotFoundError(f"no driver state is available at lap {lap}")
+    cutoff_time_ns = None
+    snapshot_alignment = "lap_number_fallback"
+    if {"f1archive_end_ns", "position"} <= set(frame.columns):
+        lap_numbers = pd.to_numeric(frame["lap_number"], errors="coerce")
+        positions = pd.to_numeric(frame["position"], errors="coerce")
+        end_times = pd.to_numeric(frame["f1archive_end_ns"], errors="coerce")
+        leaders = frame.loc[lap_numbers.eq(lap) & positions.eq(1) & end_times.notna()]
+        if leaders.empty:
+            raise ReplayDataUnavailable("timestamped leader crossing is unavailable at the requested lap")
+        cutoff_time_ns = int(pd.to_numeric(leaders["f1archive_end_ns"]).min())
+        timed = frame.loc[end_times.notna() & end_times.le(cutoff_time_ns)].copy()
+        if timed.empty:
+            raise ReplayDataUnavailable("no timestamped driver state exists at the race cutoff")
+        expected_drivers = set(frame["driver_id"].astype(str))
+        aligned_drivers = set(timed["driver_id"].astype(str))
+        if expected_drivers != aligned_drivers:
+            raise ReplayDataUnavailable(
+                "timestamped cutoff state is incomplete for one or more drivers"
+            )
+        timed["_end_ns_sort"] = pd.to_numeric(timed["f1archive_end_ns"], errors="coerce")
+        timed = timed.sort_values(["_end_ns_sort", "lap_number"])
+        frame = timed.groupby("driver_id", as_index=False, sort=False).tail(1).drop(columns="_end_ns_sort")
+        snapshot_alignment = "f1archive_common_cutoff"
     frame["_position_sort"] = pd.to_numeric(frame.get("position"), errors="coerce")
     frame = frame.sort_values(["_position_sort", "driver_id"], na_position="last")
     columns = {
@@ -287,6 +350,11 @@ def get_replay_state(
         {target: _safe_value(row.get(source)) for source, target in columns.items()}
         for row in frame.to_dict(orient="records")
     ]
+    if snapshot_alignment == "f1archive_common_cutoff":
+        for driver, end_ns in zip(drivers, frame["f1archive_end_ns"], strict=True):
+            driver["elapsed_since_line_s"] = (cutoff_time_ns - int(end_ns)) / 1e9
+            driver["reported_deficit_at_line"] = driver["laps_behind_leader"]
+            driver["laps_behind_leader"] = lap - int(driver["completed_lap"])
     try:
         temporal_dir, temporal_version = _temporal_dataset()
         events, event_data_available = _cutoff_events(
@@ -301,6 +369,8 @@ def get_replay_state(
         "event": event,
         "event_id": str(event_id),
         "lap": lap,
+        "cutoff_time_ns": cutoff_time_ns,
+        "snapshot_alignment": snapshot_alignment,
         "max_lap": int(max_lap),
         "dataset_version": version,
         "temporal_dataset_version": temporal_version,

@@ -170,17 +170,17 @@ export default function HomePage() {
             : "min-h-screen flex items-center justify-center"
         }`}
       >
+        <nav aria-label="Primary navigation" className="flex justify-end py-3">
+          <Link href="/replay" className="rounded-xl border border-white/15 px-4 py-2 text-sm text-slate-200 hover:bg-white/10">
+            Race Replay
+          </Link>
+        </nav>
         {error && (
           <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-slate-200">
             {error}
           </div>
         )}
         <div className="w-full">
-          <nav aria-label="Primary navigation" className="mx-auto mb-3 flex max-w-6xl justify-end">
-            <Link href="/replay" className="rounded-xl border border-white/15 px-4 py-2 text-sm text-slate-200 hover:bg-white/10">
-              Race Replay
-            </Link>
-          </nav>
           <div className="mx-auto grid max-w-6xl grid-cols-12 gap-6">
             <motion.section
               initial={{ opacity: 0, y: 18 }}
