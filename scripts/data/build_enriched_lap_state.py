@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pandas as pd
 
-TRANSFORMATION_VERSION = "race-lap-state-v6"
+try:  # Supports both module imports and direct script execution.
+    from .normalization import normalize_compound, normalize_status_code
+except ImportError:  # pragma: no cover - CLI import path
+    from normalization import normalize_compound, normalize_status_code
+
+TRANSFORMATION_VERSION = "race-lap-state-v9"
 KEY = ["event_id", "driver_id", "lap_number"]
 NUMBER_KEY = ["event_id", "driver_number", "lap_number"]
 
@@ -160,6 +165,8 @@ def load_f1archive_laps(source_root: Path) -> pd.DataFrame:
                 "event_id": event_id(season, round_number),
                 "driver_number": row.get("driver"),
                 "lap_number": row.get("lap"),
+                "f1archive_start_ns": row.get("start_ns"),
+                "f1archive_end_ns": row.get("end_ns"),
                 "f1archive_sector1_s": pd.to_numeric(pd.Series([row.get("s1_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s1_ns") is not None else pd.NA,
                 "f1archive_sector2_s": pd.to_numeric(pd.Series([row.get("s2_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s2_ns") is not None else pd.NA,
                 "f1archive_sector3_s": pd.to_numeric(pd.Series([row.get("s3_ns")]), errors="coerce").iloc[0] / 1e9 if row.get("s3_ns") is not None else pd.NA,
@@ -175,6 +182,8 @@ def load_f1archive_laps(source_root: Path) -> pd.DataFrame:
         return result
     result["driver_number"] = pd.to_numeric(result["driver_number"], errors="coerce")
     result["lap_number"] = pd.to_numeric(result["lap_number"], errors="coerce")
+    for column in ("f1archive_start_ns", "f1archive_end_ns"):
+        result[column] = pd.to_numeric(result[column], errors="coerce")
     result["f1archive_tyre_age"] = pd.to_numeric(result["f1archive_tyre_age"], errors="coerce")
     for column in ("f1archive_deleted", "f1archive_is_accurate"):
         result[column] = result[column].astype("boolean")
@@ -234,11 +243,11 @@ def build_lap_state(
                 combined = combined.fillna(pd.to_numeric(result[name], errors="coerce"))
         return combined
 
-    def coalesce_values(*names: str) -> pd.Series:
+    def coalesce_normalized(normalizer, *names: str) -> pd.Series:
         combined = pd.Series(pd.NA, index=result.index, dtype="object")
         for name in names:
             if name in result:
-                combined = combined.fillna(result[name])
+                combined = combined.fillna(result[name].map(normalizer))
         return combined
 
     result["sector1_time_s"] = coalesce_numeric("openf1_sector1_s", "fastf1_sector1_s", "tracinginsights_sector1_s", "f1archive_sector1_s")
@@ -256,8 +265,38 @@ def build_lap_state(
     result = result.merge(tyre_laps[["season", "round", "driver_id", "lap_number", "compound", "tyre_age", "stint_number"]].rename(columns={
         "compound": "openf1_compound", "tyre_age": "openf1_tyre_age", "stint_number": "openf1_stint_number",
     }), on=["season", "round", "driver_id", "lap_number"], how="left", validate="one_to_one")
-    result["compound"] = coalesce_values("openf1_compound", "fastf1_compound", "tracinginsights_compound", "f1archive_compound")
+    compound_sources = (
+        ("OpenF1", "openf1_compound"),
+        ("FastF1", "fastf1_compound"),
+        ("TracingInsights/FastF1", "tracinginsights_compound"),
+        ("F1Archive", "f1archive_compound"),
+    )
+    result["compound"] = coalesce_normalized(
+        normalize_compound, *(column for _, column in compound_sources)
+    ).astype("string")
+    result["compound_source"] = result.apply(
+        lambda row: next(
+            (source for source, column in compound_sources
+             if column in result and normalize_compound(row.get(column)) is not None),
+            "unavailable",
+        ),
+        axis=1,
+    )
     result["tyre_age"] = coalesce_numeric("openf1_tyre_age", "fastf1_tyre_age", "tracinginsights_tyre_age", "f1archive_tyre_age")
+    age_sources = (
+        ("OpenF1", "openf1_tyre_age"),
+        ("FastF1", "fastf1_tyre_age"),
+        ("TracingInsights/FastF1", "tracinginsights_tyre_age"),
+        ("F1Archive", "f1archive_tyre_age"),
+    )
+    result["tyre_age_source"] = result.apply(
+        lambda row: next(
+            (source for source, column in age_sources
+             if column in result and pd.notna(pd.to_numeric(row.get(column), errors="coerce"))),
+            "unavailable",
+        ),
+        axis=1,
+    )
     fastf1_stint = pd.to_numeric(result["fastf1_stint_number"], errors="coerce") if "fastf1_stint_number" in result else pd.Series(pd.NA, index=result.index, dtype="Float64")
     result["stint_number"] = pd.Series(pd.NA, index=result.index, dtype="Float64")
     if "openf1_stint_number" in result:
@@ -277,18 +316,10 @@ def build_lap_state(
     # field for 2019–2020. Do not synthesize lap values from temporal events
     # here: an as-of join at lap end would not represent flags encountered
     # during the full lap.
-    def normalize_status_code(value: object) -> object:
-        if pd.isna(value):
-            return pd.NA
-        try:
-            numeric = float(value)
-            if numeric.is_integer():
-                return str(int(numeric))
-        except (TypeError, ValueError):
-            pass
-        return str(value)
-
-    result["track_status_code"] = coalesce_values("fastf1_track_status", "tracinginsights_track_status", "f1archive_track_status").map(normalize_status_code).astype("string")
+    result["track_status_code"] = coalesce_normalized(
+        normalize_status_code,
+        "fastf1_track_status", "tracinginsights_track_status", "f1archive_track_status",
+    ).astype("string")
     if not jolpica_pits.empty:
         result = result.merge(jolpica_pits, on=KEY, how="left", validate="one_to_one")
     else:
@@ -349,8 +380,15 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
         state_path = temporary / "lap_state.parquet"
         state.to_parquet(state_path, index=False)
         field_coverage = {}
-        for field in ("lap_line_gap_to_leader_s", "lap_line_interval_to_ahead_s", "sector1_time_s", "sector2_time_s", "sector3_time_s", "compound", "tyre_age", "stint_number", "track_status_code", "pit_stop_count_on_lap", "jolpica_stop_duration_s", "openf1_lane_duration_s", "openf1_stop_duration_s"):
+        for field in ("lap_line_gap_to_leader_s", "lap_line_interval_to_ahead_s", "sector1_time_s", "sector2_time_s", "sector3_time_s", "compound", "tyre_age", "stint_number", "track_status_code", "pit_stop_count_on_lap", "jolpica_stop_duration_s", "openf1_lane_duration_s", "openf1_stop_duration_s", "f1archive_start_ns", "f1archive_end_ns"):
             field_coverage[field] = {str(year): int(part[field].notna().sum()) for year, part in state.groupby("season")}
+        field_source_counts = {
+            field: {
+                str(year): {str(source): int(count) for source, count in part[field].value_counts(dropna=False).items()}
+                for year, part in state.groupby("season")
+            }
+            for field in ("compound_source", "tyre_age_source")
+        }
         f1archive_field_coverage = {
             field: {str(year): int(part[field].notna().sum()) for year, part in state.groupby("season")}
             for field in ("f1archive_sector1_s", "f1archive_sector2_s", "f1archive_sector3_s", "f1archive_compound", "f1archive_tyre_age", "f1archive_track_status", "f1archive_deleted", "f1archive_is_accurate")
@@ -362,8 +400,15 @@ def build_dataset(base_dir: Path, gap_dir: Path, detail_root: Path, fastf1_root:
             "base_dataset_version": json.loads((base_dir / "manifest.json").read_text())["dataset_version"],
             "row_count": len(state), "event_count": int(state[["season", "round"]].drop_duplicates().shape[0]),
             "source_hashes": input_hashes, "field_rows_nonnull_by_season": field_coverage,
+            "field_source_counts_by_season": field_source_counts,
+            "categorical_normalization": {
+                "compound": "trim and uppercase; common missing tokens including UNKNOWN become null before source-priority coalescing; source-specific columns retain their original source values",
+                "track_status_code": "common missing tokens become null before source-priority coalescing; numeric codes are rendered as integer strings; meanings are not inferred",
+                "race_control_text": "free-form source messages remain unchanged",
+            },
             "f1archive_field_rows_nonnull_by_season": f1archive_field_coverage,
             "weather_and_race_control": "timestamped source observations remain in per-session JSON/CSV source tables; join as-of a timestamp, never by race label or future state",
+            "replay_cutoff_alignment": "use the earliest leader position=1 end_ns crossing on the requested lap; each driver state and S1 history must have f1archive_end_ns at or before this common session-elapsed timestamp; fail closed when any driver lacks an aligned timed row",
             "known_source_limits": [
                 "Gap fields describe lap-line state, not an instantaneous in-sector gap.",
                 "No high-frequency live interval feed is included for 2019–2022; lap-line crossing differences remain the gap feature for those seasons.",
@@ -385,7 +430,7 @@ def main() -> int:
     parser.add_argument("--detail-root", type=Path, default=Path("data/raw/openf1_race_detail"))
     parser.add_argument("--fastf1-root", type=Path, default=Path("data/raw/fastf1_races"))
     parser.add_argument("--pit-root", type=Path, default=Path("data/raw/jolpica_pitstops"))
-    parser.add_argument("--tyre-dir", type=Path, default=Path("data/versions/openf1-tyre-v1-e8147be3c2df36bc"))
+    parser.add_argument("--tyre-dir", type=Path, default=Path("data/versions/openf1-tyre-v3-323d5cd5bed4faa1"))
     parser.add_argument("--output-root", type=Path, default=Path("data/versions"))
     parser.add_argument("--historical-root", type=Path, default=Path("data/raw/tracinginsights_race_tables/tracinginsights-race-tables-v1-15d832bbe1cdd53d"))
     parser.add_argument("--f1archive-laps-root", type=Path, default=Path("data/raw/f1archive_laps"))

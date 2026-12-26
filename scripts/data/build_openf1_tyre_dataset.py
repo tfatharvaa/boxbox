@@ -13,7 +13,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-TRANSFORM_VERSION = "openf1-tyre-v1"
+try:  # Supports both module imports and direct script execution.
+    from .normalization import normalize_compound
+except ImportError:  # pragma: no cover - CLI import path
+    from normalization import normalize_compound
+
+TRANSFORM_VERSION = "openf1-tyre-v3"
 STINT_COLUMNS = [
     "event_id", "season", "round", "event_name", "event_date", "openf1_session_date", "session_key",
     "meeting_key", "driver_id", "driver_number", "stint_number", "lap_start",
@@ -84,7 +89,7 @@ def normalize_stints(
                     continue
                 lap_start, lap_end = int(stint["lap_start"]), int(stint["lap_end"])
                 age_at_start = pd.to_numeric(stint.get("tyre_age_at_start"), errors="coerce")
-                if lap_start < 1 or lap_end < lap_start or pd.isna(age_at_start) or not stint.get("compound"):
+                if lap_start < 1 or lap_end < lap_start or pd.isna(age_at_start):
                     invalid_count += 1
                     continue
                 rows.append({
@@ -94,7 +99,7 @@ def normalize_stints(
                     "session_key": int(session["session_key"]),
                     "meeting_key": int(session["meeting_key"]), "driver_id": driver,
                     "driver_number": driver_number, "stint_number": int(stint["stint_number"]),
-                    "lap_start": lap_start, "lap_end": lap_end, "compound": str(stint["compound"]).upper(),
+                    "lap_start": lap_start, "lap_end": lap_end, "compound": normalize_compound(stint.get("compound")),
                     "tyre_age_at_start": float(age_at_start), "source": "OpenF1 public API /v1/stints",
                 })
     stints = pd.DataFrame(rows, columns=STINT_COLUMNS)
@@ -139,6 +144,22 @@ def expand_tyre_laps(stints: pd.DataFrame, laps: pd.DataFrame) -> tuple[pd.DataF
         "overlap_event_driver_laps": len(overlap_keys),
         "overlap_source_lap_rows_dropped": int(overlap_mask.sum()),
     }
+    expanded_stints = set(zip(
+        tyre_laps["event_id"], tyre_laps["driver_id"], tyre_laps["stint_number"],
+    ))
+    unexpanded = [row for row in stints.to_dict("records")
+                  if (row["event_id"], row["driver_id"], row["stint_number"]) not in expanded_stints]
+    overlap_coverage["stints_without_expanded_laps"] = len(unexpanded)
+    overlap_coverage["unexpanded_stint_keys"] = [
+        {
+            "event_id": row["event_id"],
+            "driver_id": row["driver_id"],
+            "stint_number": int(row["stint_number"]),
+            "lap_start": int(row["lap_start"]),
+            "lap_end": int(row["lap_end"]),
+        }
+        for row in unexpanded
+    ]
     return tyre_laps, overlap_coverage
 
 

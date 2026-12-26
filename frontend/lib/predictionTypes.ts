@@ -10,6 +10,7 @@ export type ReplayRace = {
   event_id: string;
   max_lap: number;
   driver_count: number;
+  default_lap: number | null;
   dataset_version: string;
 };
 

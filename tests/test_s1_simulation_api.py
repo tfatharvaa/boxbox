@@ -23,6 +23,7 @@ def _write_laps(path, lap_count=5):
                 "event_id": "2024-01",
                 "lap_number": lap,
                 "lap_time": pace + 0.03 * lap + (0.1 if lap % 2 else -0.1),
+                "f1archive_end_ns": lap * 100,
                 "tyre_age": lap,
                 "stint_number": 1,
                 "compound": "MEDIUM",
@@ -31,7 +32,7 @@ def _write_laps(path, lap_count=5):
             })
     path.mkdir(parents=True, exist_ok=True)
     (path / "manifest.json").write_text(json.dumps({
-        "dataset_version": "race-lap-state-v6-fixture",
+        "dataset_version": "race-lap-state-v9-fixture",
     }))
     pd.DataFrame(rows).to_parquet(path / "lap_state.parquet", index=False)
 
@@ -39,7 +40,7 @@ def _write_laps(path, lap_count=5):
 def _install(monkeypatch, tmp_path, lap_count=5):
     dataset = tmp_path / "lap-state"
     _write_laps(dataset, lap_count)
-    monkeypatch.setattr(s1_simulation, "_lap_dataset", lambda: (dataset, "race-lap-state-v6-fixture"))
+    monkeypatch.setattr(s1_simulation, "_lap_dataset", lambda: (dataset, "race-lap-state-v9-fixture"))
     snapshot = {
         "year": 2024,
         "round": 1,
@@ -47,7 +48,7 @@ def _install(monkeypatch, tmp_path, lap_count=5):
         "event_id": "2024-01",
         "lap": 5,
         "max_lap": 8,
-        "dataset_version": "race-lap-state-v6-fixture",
+        "dataset_version": "race-lap-state-v9-fixture",
         "events": [],
         "event_data_available": False,
         "drivers": [
@@ -77,8 +78,8 @@ def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkey
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["dataset_version"] == "race-lap-state-v6-fixture"
-    assert payload["model_version"] == "s1-linear-pace-tyre-v4-sigma-floor"
+    assert payload["dataset_version"] == "race-lap-state-v9-fixture"
+    assert payload["model_version"] == "s1-linear-pace-tyre-v5-prior-pair"
     assert payload["pace_profile_observations"] == {"ver": 5, "per": 5}
     assert payload["excluded_drivers"] == []
     assert all(
@@ -87,6 +88,39 @@ def test_s1_api_builds_profiles_from_pre_cutoff_laps_and_returns_versions(monkey
     )
     assert any("floored at that value" in assumption for assumption in payload["assumptions"])
     assert sum(row["win_probability"] for row in payload["results"]) == 1.0
+
+
+def test_s1_advanced_profile_adjustments_are_bounded_and_reported(monkeypatch, tmp_path):
+    _install(monkeypatch, tmp_path)
+    payload = {
+        "year": 2024, "event": "Bahrain Grand Prix", "lap": 5,
+        "seed": 7, "samples": 100,
+        "profile_adjustments": {"ver": {"pace_sigma_s": 1.2, "degradation_s_per_lap": 0.05}},
+    }
+    response = client.post("/simulate/s1", json=payload)
+    assert response.status_code == 200
+    assert any("Advanced profile overrides" in value for value in response.json()["assumptions"])
+
+    too_high = {**payload, "profile_adjustments": {"ver": {"pace_sigma_s": 5.1}}}
+    assert client.post("/simulate/s1", json=too_high).status_code == 422
+    unknown = {**payload, "profile_adjustments": {"unknown": {"pace_sigma_s": 1}}}
+    assert client.post("/simulate/s1", json=unknown).status_code == 422
+
+
+def test_s1_profile_history_stops_at_common_timestamp(monkeypatch, tmp_path):
+    snapshot = _install(monkeypatch, tmp_path)
+    snapshot["cutoff_time_ns"] = 450
+    snapshot["snapshot_alignment"] = "f1archive_common_cutoff"
+
+    response = client.post("/simulate/s1", json={
+        "year": 2024, "event": "Bahrain Grand Prix", "lap": 5,
+        "seed": 7, "samples": 100,
+    })
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["cutoff_time_ns"] == 450
+    assert payload["pace_profile_observations"] == {"ver": 4, "per": 4}
 
 
 def test_s1_excludes_only_explicitly_withdrawn_driver_before_profile_validation(monkeypatch, tmp_path):
@@ -166,7 +200,7 @@ def test_stale_nonfinisher_inference_is_an_opt_in_research_sensitivity(monkeypat
         lap=5, seed=7, samples=100, stale_state_policy="infer_nonfinisher",
     )
 
-    assert result["model_version"] == "s1-linear-pace-tyre-v4-sigma-floor-stale-sensitivity"
+    assert result["model_version"] == "s1-linear-pace-tyre-v5-prior-pair-stale-sensitivity"
     assert result["stale_state_policy"] == "infer_nonfinisher"
     assert [row["driver_id"] for row in result["results"]] == ["ver"]
     assert result["excluded_drivers"] == [{
@@ -209,3 +243,41 @@ def test_s1_api_bounds_sample_count_before_allocating_simulation():
     })
 
     assert response.status_code == 422
+
+
+def test_current_field_requires_opt_in_and_reports_unknown_status(monkeypatch, tmp_path):
+    state = _install(monkeypatch, tmp_path)
+    state["drivers"][1]["completed_lap"] = 2
+    payload = {"year": 2024, "event": "Bahrain Grand Prix", "lap": 5, "samples": 100}
+    assert client.post("/simulate/s1", json=payload).status_code == 422
+    payload["field_scope"] = "current_only"
+    result = client.post("/simulate/s1", json=payload).json()
+    assert result["excluded_drivers"][0]["status"] == "unresolved_at_cutoff"
+    assert result["field_scope"] == "current_only"
+    assert [r["driver_id"] for r in result["results"]] == ["ver"]
+    assert client.post("/simulate/s1", json=dict(payload, field_scope="infer_nonfinisher")).status_code == 422
+
+
+def test_verified_timing_requires_matching_last_lap_and_stream_digest(monkeypatch,tmp_path):
+    import hashlib
+    snapshot = _install(monkeypatch,tmp_path)
+    snapshot["drivers"][1]["completed_lap"] = 2
+    source = tmp_path / "2024-01"
+    source.mkdir()
+    stream = source / "TimingData.jsonStream"
+    stream.write_text('00:00:01.000{"Lines":{"11":{"NumberOfLaps":2}}}\n'
+                      '00:00:02.000{"Lines":{"11":{"Retired":true}}}\n'
+                      '00:00:03.000{"Lines":{"1":{"NumberOfLaps":5}}}\n')
+    (source/"manifest.json").write_text(json.dumps(dict(
+        event_id="2024-01", dataset_version=snapshot["dataset_version"],
+        sha256=hashlib.sha256(stream.read_bytes()).hexdigest())))
+    monkeypatch.setenv("F1_TIMING_STREAM_ROOT",str(tmp_path))
+    request = dict(year=2024,event="Bahrain Grand Prix",lap=5,samples=100)
+    response = client.post("/simulate/s1",json=request)
+    assert response.status_code==200
+    assert response.json()["excluded_drivers"][0]["evidence"]["source"]=="TimingData"
+    snapshot["drivers"][1]["completed_lap"]=3
+    assert client.post("/simulate/s1",json=request).status_code==422
+    snapshot["drivers"][1]["completed_lap"]=2
+    stream.write_text(stream.read_text()+"\n")
+    assert client.post("/simulate/s1",json=request).status_code==422

@@ -14,7 +14,8 @@ from typing import Any
 import numpy as np
 import duckdb
 
-from api.services.race_replay import _lap_dataset, get_replay_state
+from api.services.timing_status import timing_evidence
+from api.services.race_replay import ReplayDataUnavailable, _lap_dataset, get_replay_state
 
 MIN_SAMPLES = 100
 MAX_SAMPLES = 10_000
@@ -183,7 +184,13 @@ def _validate_inputs(
                 current_compound = stop.compound
                 current_degradation = stop.degradation_s_per_lap
             last_stop_lap = stop.lap
+        elapsed = driver.get("elapsed_since_line_s")
+        if elapsed is not None:
+            elapsed = _finite_number(elapsed, "elapsed since last crossing")
+            if elapsed < 0:
+                raise SimulationInputError("negative elapsed time")
         normalized.append({
+            "elapsed": elapsed,
             "driver_id": driver_id,
             "completed_lap": completed_lap,
             "position": int(driver.get("position") or 10_000),
@@ -216,7 +223,7 @@ def simulate_s1(
 
     The RNG draws one fixed sample-by-driver-by-lap noise tensor. Reusing the
     same seed and driver order across scenario calls gives common random numbers.
-    Drivers retain any lap deficit already present at the cutoff; S1 does not
+    Timed profiles credit elapsed partial laps. Untimed profiles retain deficits. S1 does not
     model overtaking mechanics or retirement hazards.
     """
     pit_plan = pit_plan or {}
@@ -228,6 +235,9 @@ def simulate_s1(
         samples=samples,
         pit_plan=pit_plan,
     )
+    timed = all(d["elapsed"] is not None for d in normalized)
+    if not timed and any(d["elapsed"] is not None for d in normalized):
+        raise SimulationInputError("mixed simulation clocks")
     first_future_lap = min(int(driver["completed_lap"]) for driver in normalized) + 1
     future_laps = max_lap - first_future_lap + 1
     rng = np.random.default_rng(seed)
@@ -242,7 +252,7 @@ def simulate_s1(
     )
 
     for driver_index, driver in enumerate(normalized):
-        total_times[:, driver_index] = driver["gap"]
+        total_times[:, driver_index] = 0 if timed else driver["gap"]
         tyre_age = driver["tyre_age"]
         current_compound = driver["compound"]
         current_fresh_pace = driver["fresh_pace"]
@@ -264,10 +274,12 @@ def simulate_s1(
                 + current_degradation * tyre_age
                 + noise[:, driver_index, offset]
             )
+            if timed and lap == first_lap:
+                lap_time -= driver["elapsed"]
             total_times[:, driver_index] += np.maximum(lap_time, 1.0)
 
     finish_laps = max_lap - np.asarray(
-        [driver["laps_behind"] for driver in normalized], dtype=np.int64
+        [0 if timed else driver["laps_behind"] for driver in normalized], dtype=np.int64
     )
     # Stable source position breaks exact ties and makes output ordering
     # deterministic without inventing a random tie-breaker.
@@ -310,8 +322,9 @@ def simulate_s1(
         "assumptions": [
             "Pace variation is independent normal noise estimated from cutoff-era clean laps.",
             "Tyre degradation is a linear non-negative slope estimated from the current stint.",
+            "Timed drivers race to equal distance with elapsed partial laps credited." if timed else
             "Each driver keeps their cutoff lap deficit; S1 has no traffic or overtake model.",
-            "Retirement risk is not modeled; all drivers present at cutoff continue to race.",
+            "Retirement risk is not modeled. All simulated drivers continue to race.",
             "Planned stops use explicit pit loss; compound changes require explicit pace and degradation adjustments.",
         ],
     }
@@ -329,7 +342,7 @@ def _clean_laps(rows: list[dict[str, Any]], cutoff_lap: int) -> list[dict[str, A
         if (
             lap_time is not None
             and (pit_count is None or pit_count == 0)
-            and status_text in {"", "none", "nan", "<na>", "1", "1.0"}
+            and status_text == "1"
         ):
             clean.append(row | {"lap_time": lap_time})
     return sorted(clean, key=lambda row: int(row["lap_number"]))
@@ -442,22 +455,33 @@ def _driver_profile(
     else:
         by_stint = _stint_groups(driver_laps)
         prior_residuals = []
+        pair_variances = []
         for (stint, compound), rows in by_stint.items():
             if stint == current_stint and compound == current_compound:
                 continue
             fit = _robust_stint_fit(rows)
             if fit is not None:
                 prior_residuals.extend(fit[1].tolist())
-        if len(prior_residuals) < 2:
+            elif (len(rows) == 2 and stint is not None and current_stint is not None
+                  and stint < current_stint and compound
+                  and rows[1]["lap_number"] == rows[0]["lap_number"] + 1):
+                # Two observations leave one degree of freedom around a constant mean.
+                pair_variances.append((rows[1]["lap_time"] - rows[0]["lap_time"]) ** 2 / 2)
+        if not prior_residuals and pair_variances:
+            pair_sigma = float(np.sqrt(np.mean(pair_variances)))
+        if len(prior_residuals) < 2 and not pair_variances:
             raise SimulationInputError(
                 f"{driver['driver_id']} has insufficient cutoff-era pace variation evidence"
             )
         residuals = np.asarray(prior_residuals, dtype=np.float64)
-        sigma_source = "same_driver_prior_stints"
-    center = float(np.median(residuals))
-    sigma = float(1.4826 * np.median(np.abs(residuals - center)))
-    if sigma == 0.0:
-        sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
+        sigma_source = "same_driver_prior_stints" if prior_residuals else "same_driver_prior_pair"
+    if sigma_source == "same_driver_prior_pair":
+        sigma = pair_sigma
+    else:
+        center = float(np.median(residuals))
+        sigma = float(1.4826 * np.median(np.abs(residuals - center)))
+        if sigma == 0.0:
+            sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
     sigma_floor_applied = sigma < MIN_PACE_SIGMA_S
     sigma = max(sigma, MIN_PACE_SIGMA_S)
     return {
@@ -472,6 +496,24 @@ def _driver_profile(
     }
 
 
+def _pool_slopes(profiles, horizon):
+    """Shrink noisy extrapolations toward other drivers on the same tyre."""
+    result = []
+    for profile in profiles:
+        peers = [other["degradation_s_per_lap"] for other in profiles
+                 if other is not profile and profile["compound"]
+                 and other["compound"] == profile["compound"]
+                 and other["observations"] >= 3
+                 and other.get("degradation_source") != "same_race_compound_stints"]
+        if len(peers) >= 3 and profile["observations"] >= 3:
+            count = profile["observations"]
+            slope = (count * profile["degradation_s_per_lap"] + horizon * np.median(peers)) / (count + horizon)
+            profile = dict(profile, degradation_s_per_lap=float(slope),
+                           degradation_source="partial_pooling")
+        result.append(profile)
+    return result
+
+
 def simulate_replay_s1(
     *,
     year: int,
@@ -481,24 +523,41 @@ def simulate_replay_s1(
     samples: int,
     round_number: int | None = None,
     pit_plan: dict[str, list[PitStop]] | None = None,
+    profile_adjustments: dict[str, dict[str, float]] | None = None,
     stale_state_policy: str = "reject",
+    pool_slopes: bool = False,
 ) -> dict[str, Any]:
     """Build pre-cutoff profiles; stale-state inference is opt-in research only."""
-    if stale_state_policy not in {"reject", "infer_nonfinisher"}:
-        raise SimulationInputError("stale_state_policy must be reject or infer_nonfinisher")
-    snapshot = get_replay_state(year, event, lap, round_number)
+    if stale_state_policy not in {"reject", "infer_nonfinisher", "current_only"}:
+        raise SimulationInputError("stale_state_policy must be reject, current_only or infer_nonfinisher")
+    try:
+        snapshot = get_replay_state(year, event, lap, round_number)
+    except ReplayDataUnavailable as error:
+        raise SimulationInputError(str(error)) from error
     directory, version = _lap_dataset()
-    query = """
+    cutoff_time_ns = snapshot.get("cutoff_time_ns")
+    if cutoff_time_ns is not None:
+        query = """
+        SELECT driver_id, lap_number, lap_time, tyre_age, stint_number, compound,
+               pit_stop_count_on_lap, track_status_code
+        FROM read_parquet(?)
+        WHERE event_id = ? AND lap_number <= ? AND f1archive_end_ns <= ?
+        ORDER BY driver_id, lap_number
+        """
+        query_params = [str(directory / "lap_state.parquet"), snapshot["event_id"], lap, cutoff_time_ns]
+    else:
+        query = """
         SELECT driver_id, lap_number, lap_time, tyre_age, stint_number, compound,
                pit_stop_count_on_lap, track_status_code
         FROM read_parquet(?)
         WHERE event_id = ? AND lap_number <= ?
         ORDER BY driver_id, lap_number
-    """
+        """
+        query_params = [str(directory / "lap_state.parquet"), snapshot["event_id"], lap]
     try:
         with duckdb.connect(database=":memory:") as connection:
             rows = connection.execute(
-                query, [str(directory / "lap_state.parquet"), snapshot["event_id"], lap]
+                query, query_params
             ).fetchdf().to_dict(orient="records")
     except (duckdb.Error, OSError) as error:
         raise SimulationInputError("cutoff lap history is unavailable for S1") from error
@@ -516,6 +575,7 @@ def simulate_replay_s1(
     profiles = []
     excluded_drivers = []
     stale_exclusions = []
+    timing = timing_evidence(snapshot, lap)
     for driver in snapshot["drivers"]:
         completed_lap = int(driver["completed_lap"])
         driver_number = _number_or_none(driver.get("driver_number"))
@@ -528,6 +588,8 @@ def simulate_replay_s1(
             retirement_evidence = _explicit_retirement_evidence(
                 driver, snapshot.get("events", []), lap
             )
+            if retirement_evidence is None and completed_lap < lap:
+                retirement_evidence = timing.get(int(driver_number))
         if retirement_evidence is not None:
             excluded_drivers.append({
                 "driver_id": driver["driver_id"],
@@ -537,8 +599,11 @@ def simulate_replay_s1(
             })
             continue
         laps_behind = _number_or_none(driver.get("laps_behind_leader"))
+        if "reported_deficit_at_line" in driver:
+            reported = _number_or_none(driver["reported_deficit_at_line"])
+            laps_behind = None if reported is None else reported + 1
         if laps_behind is None or lap - completed_lap > int(laps_behind):
-            if stale_state_policy == "infer_nonfinisher":
+            if stale_state_policy in {"infer_nonfinisher", "current_only"}:
                 evidence = {
                     "cutoff_lap": lap,
                     "completed_lap": completed_lap,
@@ -548,7 +613,8 @@ def simulate_replay_s1(
                 stale_exclusions.append({
                     "driver_id": driver["driver_id"],
                     "driver_number": driver.get("driver_number"),
-                    "status": "inferred_nonfinisher_for_sensitivity_only",
+                    "status": ("unresolved_at_cutoff" if stale_state_policy == "current_only"
+                               else "inferred_nonfinisher_for_sensitivity_only"),
                     "evidence": evidence,
                 })
                 continue
@@ -563,6 +629,21 @@ def simulate_replay_s1(
             **driver,
             **profile,
         })
+    if pool_slopes:
+        profiles = _pool_slopes(profiles, lap)
+    adjustments = profile_adjustments or {}
+    supported = {row["driver_id"] for row in profiles}
+    if set(adjustments) - supported:
+        raise SimulationInputError("profile adjustments must target a driver in the strict simulated field")
+    for driver_id, values in adjustments.items():
+        if set(values) - {"pace_sigma_s", "degradation_s_per_lap"}:
+            raise SimulationInputError("profile adjustments support pace_sigma_s and degradation_s_per_lap only")
+        for key, value in values.items():
+            if not np.isfinite(value) or value < 0 or value > (5.0 if key == "pace_sigma_s" else 0.15):
+                limit = "5" if key == "pace_sigma_s" else "0.15"
+                raise SimulationInputError(f"{key} must be between 0 and {limit}")
+        row = next(row for row in profiles if row["driver_id"] == driver_id)
+        row.update(values)
     result = simulate_s1(
         profiles,
         cutoff_lap=lap,
@@ -577,10 +658,12 @@ def simulate_replay_s1(
         "event": event,
         "event_id": snapshot["event_id"],
         "dataset_version": version,
+        "cutoff_time_ns": snapshot.get("cutoff_time_ns"),
+        "snapshot_alignment": snapshot.get("snapshot_alignment", "lap_number_fallback"),
         "model_version": (
-            "s1-linear-pace-tyre-v4-sigma-floor-stale-sensitivity"
+            "s1-linear-pace-tyre-v5-prior-pair-stale-sensitivity"
             if stale_state_policy == "infer_nonfinisher"
-            else "s1-linear-pace-tyre-v4-sigma-floor"
+            else "s1-linear-pace-tyre-v5-prior-pair"
         ),
         "stale_state_policy": stale_state_policy,
         "excluded_drivers": excluded_drivers + stale_exclusions,
@@ -596,7 +679,23 @@ def simulate_replay_s1(
             for driver in profiles
         },
     })
-    if any(row["degradation_source"] != "current_stint" for row in profiles):
+    if adjustments:
+        result["assumptions"].append(
+            "Advanced profile overrides are exploratory absolute values for selected drivers; pace variability is a per-lap standard deviation and degradation is seconds per lap of tyre age."
+        )
+    if cutoff_time_ns is not None:
+        result["model_version"] += "-clock-v6"
+    result["field_scope"] = "strict" if stale_state_policy == "reject" else stale_state_policy
+    if stale_state_policy == "current_only":
+        result["model_version"] += "-current-only"
+        result["assumptions"].insert(0,
+            "Positions and probabilities apply only among drivers with current timing. "
+            "Omitted drivers have unknown status and could still be racing."
+        )
+    if pool_slopes:
+        result["model_version"] += "-pooled-v1"
+        result["assumptions"].append("Research run with same-compound peer median weighted by cutoff lap.")
+    if any(row["degradation_source"] == "same_race_compound_stints" for row in profiles):
         result["assumptions"].append(
             "Thin current-stint degradation profiles use robust slopes from other same-compound stints already observed in this race."
         )
@@ -604,12 +703,17 @@ def simulate_replay_s1(
         result["assumptions"].append(
             "Thin current-stint pace variation uses this driver's residuals from earlier same-race stints."
         )
+    if any(row["pace_variation_source"] == "same_driver_prior_pair" for row in profiles):
+        result["assumptions"].append(
+            "Two consecutive clean laps in a prior stint estimate spread around a constant pace. "
+            "Changes in conditions may inflate this estimate."
+        )
     if any(row["pace_sigma_floor_applied"] for row in profiles):
         result["assumptions"].append(
             f"Estimated pace variation below {MIN_PACE_SIGMA_S:.2f} s per lap is floored at that value; the floor was selected on 2019–2022 research diagnostics."
         )
     result["assumptions"].append(
-        "Only exact observed-session WITHDRAWN or RETIRED messages with matching driver numbers and reported laps at or before cutoff are excluded; future retirement risk is not modeled."
+        "Retirement exclusions require a matching explicit disposition or a verified TimingData retirement before the leader crossing. Future retirement risk is not modeled."
     )
     if stale_state_policy == "infer_nonfinisher":
         result["assumptions"].append(
