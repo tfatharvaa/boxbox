@@ -41,5 +41,5 @@ tzdata==2025.3
 url-normalize==2.2.1
 urllib3==2.8.0
 uvicorn==0.41.0
-websockets==16.0
+websockets==17.4
 xgboost==3.2.0
