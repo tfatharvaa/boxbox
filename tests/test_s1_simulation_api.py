@@ -281,3 +281,11 @@ def test_verified_timing_requires_matching_last_lap_and_stream_digest(monkeypatc
     snapshot["drivers"][1]["completed_lap"]=2
     stream.write_text(stream.read_text()+"\n")
     assert client.post("/simulate/s1",json=request).status_code==422
+
+
+def test_public_contract_keeps_strict_defaults_and_sample_limits():
+    schemas = main.app.openapi()["components"]["schemas"]
+    props = schemas["S1SimulationRequest"]["properties"]
+    assert props["field_scope"]["default"] == "strict"
+    assert (props["samples"]["minimum"], props["samples"]["maximum"]) == (100, 10000)
+    assert schemas["S1PitStopRequest"]["properties"]["loss_s"]["exclusiveMinimum"] == 0

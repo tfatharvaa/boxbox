@@ -498,11 +498,11 @@ if run_button:
             )
 
             st.markdown("## Checkpoint Predictions Across All Models")
-            st.dataframe(summary_df, use_container_width=True)
+            st.dataframe(summary_df, width="stretch")
 
             st.markdown("## Winner Probability Evolution")
             fig = build_probability_evolution_figure(raw_results, selected_year, selected_event)
-            st.pyplot(fig, use_container_width=True)
+            st.pyplot(fig, width="stretch")
 
             st.divider()
             st.markdown(f"## 🏎 Top 5 Drivers at Final Checkpoint (Lap {latest_lap})")
@@ -514,14 +514,14 @@ if run_button:
                     st.markdown(f"### {label}")
                     if label in latest_top5:
                         top5_df = latest_top5[label].copy()
-                        st.dataframe(top5_df, use_container_width=True)
+                        st.dataframe(top5_df, width="stretch")
 
                         prob_df = make_probability_bar_df(top5_df)
                         if "win_probability_pct" in prob_df.columns:
                             st.markdown('<div class="prob-card">', unsafe_allow_html=True)
                             st.markdown('<div class="prob-title">Driver Probability Bars</div>', unsafe_allow_html=True)
                             chart_df = prob_df.set_index("driver")[["win_probability_pct"]]
-                            st.bar_chart(chart_df, use_container_width=True)
+                            st.bar_chart(chart_df, width="stretch")
                             st.markdown("</div>", unsafe_allow_html=True)
                     else:
                         st.write("No data available.")
@@ -548,7 +548,7 @@ if run_button:
             )
 
             st.markdown("## Checkpoint Predictions")
-            st.dataframe(summary_df, use_container_width=True)
+            st.dataframe(summary_df, width="stretch")
 
             st.markdown("## Winner Probability Evolution")
             fig, ax = plt.subplots(figsize=(9, 5))
@@ -562,18 +562,18 @@ if run_button:
             ax.grid(True, alpha=0.3)
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
-            st.pyplot(fig, use_container_width=True)
+            st.pyplot(fig, width="stretch")
 
             st.divider()
             st.markdown(f"## 🏎 Top 5 Drivers at Final Checkpoint (Lap {latest['lap']})")
-            st.dataframe(latest["top5"], use_container_width=True)
+            st.dataframe(latest["top5"], width="stretch")
 
             prob_df = make_probability_bar_df(latest["top5"])
             if "win_probability_pct" in prob_df.columns:
                 st.markdown('<div class="prob-card">', unsafe_allow_html=True)
                 st.markdown('<div class="prob-title">Driver Probability Bars</div>', unsafe_allow_html=True)
                 chart_df = prob_df.set_index("driver")[["win_probability_pct"]]
-                st.bar_chart(chart_df, use_container_width=True)
+                st.bar_chart(chart_df, width="stretch")
                 st.markdown("</div>", unsafe_allow_html=True)
 else:
     st.markdown("## How it works")

@@ -1,10 +1,10 @@
 import logging
-from typing import Literal
+
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from api.schemas import RaceRequest, SingleModelRequest, S1SimulationRequest
 
 from api.services.predictor import (
     ModelCompatibilityError,
@@ -42,38 +42,6 @@ app.add_middleware(
 )
 
 
-class RaceRequest(BaseModel):
-    year: int
-    event: str
-
-
-class SingleModelRequest(BaseModel):
-    year: int
-    event: str
-    model: Literal["logreg", "hgb", "xgboost"]
-
-
-class S1PitStopRequest(BaseModel):
-    driver_id: str
-    lap: int = Field(ge=1)
-    loss_s: float = Field(gt=0)
-    compound: str | None = None
-    pace_delta_s: float | None = None
-    degradation_s_per_lap: float | None = Field(default=None, ge=0)
-
-
-class S1SimulationRequest(BaseModel):
-    year: int
-    event: str
-    lap: int = Field(ge=1)
-    round_number: int | None = None
-    seed: int = 0
-    field_scope: Literal["strict", "current_only"] = "strict"
-    samples: int = Field(default=1_000, ge=100, le=10_000)
-    pit_stops: list[S1PitStopRequest] = Field(default_factory=list)
-    profile_adjustments: dict[str, dict[str, float]] = Field(default_factory=dict)
-
-
 @app.exception_handler(RaceNotFoundError)
 @app.exception_handler(ReplayNotFoundError)
 async def race_not_found(request: Request, error: ValueError):
@@ -85,7 +53,9 @@ async def race_not_found(request: Request, error: ValueError):
 @app.exception_handler(ReplayDataUnavailable)
 async def artifact_unavailable(request: Request, error: Exception):
     logger.error("Prediction artifact unavailable for %s", request.url.path, exc_info=error)
-    return JSONResponse(status_code=503, content={"detail": "Required race data or models are unavailable."})
+    return JSONResponse(
+        status_code=503, content={"detail": "Required race data or models are unavailable."}
+    )
 
 
 @app.exception_handler(SimulationInputError)
@@ -122,13 +92,15 @@ def replay_state(
 def simulate_s1_route(payload: S1SimulationRequest):
     pit_plan: dict[str, list[PitStop]] = {}
     for stop in payload.pit_stops:
-        pit_plan.setdefault(stop.driver_id, []).append(PitStop(
-            lap=stop.lap,
-            loss_s=stop.loss_s,
-            compound=stop.compound,
-            pace_delta_s=stop.pace_delta_s,
-            degradation_s_per_lap=stop.degradation_s_per_lap,
-        ))
+        pit_plan.setdefault(stop.driver_id, []).append(
+            PitStop(
+                lap=stop.lap,
+                loss_s=stop.loss_s,
+                compound=stop.compound,
+                pace_delta_s=stop.pace_delta_s,
+                degradation_s_per_lap=stop.degradation_s_per_lap,
+            )
+        )
     return simulate_replay_s1(
         year=payload.year,
         event=payload.event,

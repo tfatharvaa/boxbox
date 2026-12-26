@@ -1,4 +1,5 @@
 """Optional operator-supplied raw TimingData, pinned to a replay dataset."""
+
 import hashlib
 import json
 import os
@@ -8,8 +9,8 @@ import re
 
 def retired_at(stream, cutoff, completed=None):
     """Freeze the last explicit state strictly before the first leader crossing."""
-    retired = {}
-    counts = {}
+    retired: dict[str, str] = {}
+    counts: dict[str, int] = {}
     previous = ""
     for line in stream:
         stamp = line[:12]
@@ -18,8 +19,12 @@ def retired_at(stream, cutoff, completed=None):
         previous = stamp
         lines = json.loads(line[12:]).get("Lines", {})
         if any(int(row.get("NumberOfLaps") or 0) >= cutoff for row in lines.values()):
-            return stamp, {k:t for k,t in retired.items() if t < stamp
-                           and (completed is None or (k in counts and counts[k] == completed.get(k)))}
+            return stamp, {
+                k: t
+                for k, t in retired.items()
+                if t < stamp
+                and (completed is None or (k in counts and counts[k] == completed.get(k)))
+            }
         for number, row in lines.items():
             if "NumberOfLaps" in row:
                 counts[number] = int(row["NumberOfLaps"])
@@ -41,18 +46,31 @@ def timing_evidence(snapshot, cutoff):
     folder = Path(root) / event
     try:
         manifest = json.loads((folder / "manifest.json").read_text())
-        if manifest["event_id"] != event or manifest["dataset_version"] != snapshot["dataset_version"]:
+        if (
+            manifest["event_id"] != event
+            or manifest["dataset_version"] != snapshot["dataset_version"]
+        ):
             return {}
         raw = (folder / "TimingData.jsonStream").read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         if digest != manifest["sha256"]:
             return {}
-        completed = {str(int(d["driver_number"])): int(d["completed_lap"])
-                     for d in snapshot["drivers"] if d.get("driver_number") is not None}
+        completed = {
+            str(int(d["driver_number"])): int(d["completed_lap"])
+            for d in snapshot["drivers"]
+            if d.get("driver_number") is not None
+        }
         crossing, updates = retired_at(raw.decode("utf-8-sig").splitlines(), cutoff, completed)
-        return {int(n): {"source": "TimingData", "stream_sha256": digest,
-                         "retired_at": t, "leader_crossing": crossing,
-                         "source_time_kind": "session_elapsed", "cutoff_lap": cutoff}
-                for n,t in updates.items()}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return {
+            int(n): {
+                "source": "TimingData",
+                "stream_sha256": digest,
+                "retired_at": t,
+                "leader_crossing": crossing,
+                "source_time_kind": "session_elapsed",
+                "cutoff_lap": cutoff,
+            }
+            for n, t in updates.items()
+        }
+    except OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError:
         return {}

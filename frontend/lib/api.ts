@@ -1,3 +1,5 @@
+import type { components } from "./generated";
+type Schemas = components["schemas"];
 import { adjustedLoss, sameRun } from "./sensitivity.mjs";
 import type { ReplayRace, ReplaySnapshot } from "@/lib/predictionTypes";
 
@@ -13,7 +15,7 @@ export async function predictEnsemble(year: number, event: string) {
   const res = await fetch(`${API_BASE}/predict/ensemble`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ year, event }),
+    body: JSON.stringify({ year, event } satisfies Schemas["RaceRequest"]),
   });
 
   if (!res.ok) throw new Error("Failed to predict ensemble");
@@ -23,12 +25,16 @@ export async function predictEnsemble(year: number, event: string) {
 export async function predictSingleModel(
   year: number,
   event: string,
-  model: string
+  model: Schemas["SingleModelRequest"]["model"],
 ) {
   const res = await fetch(`${API_BASE}/predict/single-model`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ year, event, model }),
+    body: JSON.stringify({
+      year,
+      event,
+      model,
+    } satisfies Schemas["SingleModelRequest"]),
   });
 
   if (!res.ok) throw new Error("Failed to predict single model");
@@ -88,41 +94,106 @@ export type StrategyOptions = {
   profileDegradation?: number;
 };
 
-export async function compareScenario(snapshot: ReplaySnapshot, options: StrategyOptions, signal: AbortSignal, progress?: () => void) {
-  const { driver, lap, loss, samples, seed, compound, paceDelta, degradation, paceSigma, profileDegradation } = options;
-  const effectiveLoss = options.offsets ? adjustedLoss(loss, options.offsets) : loss;
+export async function compareScenario(
+  snapshot: ReplaySnapshot,
+  options: StrategyOptions,
+  signal: AbortSignal,
+  progress?: () => void,
+) {
+  const {
+    driver,
+    lap,
+    loss,
+    samples,
+    seed,
+    compound,
+    paceDelta,
+    degradation,
+    paceSigma,
+    profileDegradation,
+  } = options;
+  const effectiveLoss = options.offsets
+    ? adjustedLoss(loss, options.offsets)
+    : loss;
   async function run(stop: boolean): Promise<Scenario> {
     const response = await fetch(`${API_BASE}/simulate/s1`, {
-      method: "POST", signal, headers: { "Content-Type": "application/json" },
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        year: snapshot.year, event: snapshot.event, round_number: snapshot.round,
-        lap: snapshot.lap, field_scope: "strict", seed, samples,
-        pit_stops: stop ? [{ driver_id: driver, lap, loss_s: effectiveLoss,
-          ...(compound ? { compound, pace_delta_s: paceDelta, degradation_s_per_lap: degradation } : {}) }] : [],
-        profile_adjustments: stop && (paceSigma !== undefined || profileDegradation !== undefined) ? {
-          [driver]: {
-            ...(paceSigma !== undefined ? { pace_sigma_s: paceSigma } : {}),
-            ...(profileDegradation !== undefined ? { degradation_s_per_lap: profileDegradation } : {}),
-          },
-        } : {},
-      }),
+        year: snapshot.year,
+        event: snapshot.event,
+        round_number: snapshot.round,
+        lap: snapshot.lap,
+        field_scope: "strict",
+        seed,
+        samples,
+        pit_stops: stop
+          ? [
+              {
+                driver_id: driver,
+                lap,
+                loss_s: effectiveLoss,
+                ...(compound
+                  ? {
+                      compound,
+                      pace_delta_s: paceDelta,
+                      degradation_s_per_lap: degradation,
+                    }
+                  : {}),
+              },
+            ]
+          : [],
+        profile_adjustments:
+          stop && (paceSigma !== undefined || profileDegradation !== undefined)
+            ? {
+                [driver]: {
+                  ...(paceSigma !== undefined
+                    ? { pace_sigma_s: paceSigma }
+                    : {}),
+                  ...(profileDegradation !== undefined
+                    ? { degradation_s_per_lap: profileDegradation }
+                    : {}),
+                },
+              }
+            : {},
+      } satisfies Schemas["S1SimulationRequest"]),
     });
     const body = await response.json();
-    if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Check the stop settings.");
-    if (body.dataset_version !== snapshot.dataset_version || body.event_id !== snapshot.event_id ||
-        body.cutoff_lap !== snapshot.lap) throw new Error("Replay changed. Reload this lap.");
+    if (!response.ok)
+      throw new Error(
+        typeof body.detail === "string"
+          ? body.detail
+          : "Check the stop settings.",
+      );
+    if (
+      body.dataset_version !== snapshot.dataset_version ||
+      body.event_id !== snapshot.event_id ||
+      body.cutoff_lap !== snapshot.lap
+    )
+      throw new Error("Replay changed. Reload this lap.");
     return body;
   }
   const baseline = await run(false);
   signal.throwIfAborted();
   progress?.();
   const trial = await run(true);
-  if (!sameRun(baseline, trial)) throw new Error("Scenario inputs changed. Retry this comparison.");
-  const pair = [baseline, trial].map(value => {
-    const row = value.results.find(r => r.driver_id === driver);
+  if (!sameRun(baseline, trial))
+    throw new Error("Scenario inputs changed. Retry this comparison.");
+  const pair = [baseline, trial].map((value) => {
+    const row = value.results.find((r) => r.driver_id === driver);
     if (!row) throw new Error("Choose a driver still in the simulation.");
     return row;
   });
-  return { pair, effectiveLoss, version: baseline.model_version, excluded: baseline.excluded_drivers, samples, seed,
-    dataset: baseline.dataset_version, cutoff: baseline.cutoff_time_ns, scenario: options };
+  return {
+    pair,
+    effectiveLoss,
+    version: baseline.model_version,
+    excluded: baseline.excluded_drivers,
+    samples,
+    seed,
+    dataset: baseline.dataset_version,
+    cutoff: baseline.cutoff_time_ns,
+    scenario: options,
+  };
 }

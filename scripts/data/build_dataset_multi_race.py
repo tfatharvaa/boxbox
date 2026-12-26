@@ -1,4 +1,3 @@
-import argparse
 from pathlib import Path
 import time
 import pandas as pd

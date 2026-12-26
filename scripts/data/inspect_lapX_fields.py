@@ -10,7 +10,6 @@ How to run:
 
 from pathlib import Path
 import fastf1
-import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "data" / "raw" / "fastf1_cache"

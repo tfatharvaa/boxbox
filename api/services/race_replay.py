@@ -106,7 +106,7 @@ def _safe_value(value: Any) -> Any:
     try:
         if pd.isna(value):
             return None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     if hasattr(value, "item"):
         return value.item()
@@ -254,18 +254,22 @@ def _cutoff_events(
             timestamp = _safe_value(value("source_timestamp"))
             if timestamp is None:
                 timestamp = _safe_value(value("date"))
-            collected.append({
-                "lap": int(row["_reported_lap"]),
-                "kind": kind,
-                "message": message,
-                "status": _safe_value(value("status")),
-                "flag": _safe_value(value("flag")),
-                "source": _safe_value(value("source")),
-                "source_time_kind": _safe_value(value("source_time_kind")),
-                "source_timestamp": timestamp,
-                "driver_number": int(number) if pd.notna(number) and float(number).is_integer() else None,
-                "source_type": _safe_value(value("source_type")),
-            })
+            collected.append(
+                {
+                    "lap": int(row["_reported_lap"]),
+                    "kind": kind,
+                    "message": message,
+                    "status": _safe_value(value("status")),
+                    "flag": _safe_value(value("flag")),
+                    "source": _safe_value(value("source")),
+                    "source_time_kind": _safe_value(value("source_time_kind")),
+                    "source_timestamp": timestamp,
+                    "driver_number": int(number)
+                    if pd.notna(number) and float(number).is_integer()
+                    else None,
+                    "source_type": _safe_value(value("source_type")),
+                }
+            )
     collected.sort(key=lambda event: (event["lap"], event["kind"], event["message"] or ""))
     return collected, event_rows_available
 
@@ -322,7 +326,9 @@ def get_replay_state(
         end_times = pd.to_numeric(frame["f1archive_end_ns"], errors="coerce")
         leaders = frame.loc[lap_numbers.eq(lap) & positions.eq(1) & end_times.notna()]
         if leaders.empty:
-            raise ReplayDataUnavailable("timestamped leader crossing is unavailable at the requested lap")
+            raise ReplayDataUnavailable(
+                "timestamped leader crossing is unavailable at the requested lap"
+            )
         cutoff_time_ns = int(pd.to_numeric(leaders["f1archive_end_ns"]).min())
         timed = frame.loc[end_times.notna() & end_times.le(cutoff_time_ns)].copy()
         if timed.empty:
@@ -335,7 +341,11 @@ def get_replay_state(
             )
         timed["_end_ns_sort"] = pd.to_numeric(timed["f1archive_end_ns"], errors="coerce")
         timed = timed.sort_values(["_end_ns_sort", "lap_number"])
-        frame = timed.groupby("driver_id", as_index=False, sort=False).tail(1).drop(columns="_end_ns_sort")
+        frame = (
+            timed.groupby("driver_id", as_index=False, sort=False)
+            .tail(1)
+            .drop(columns="_end_ns_sort")
+        )
         snapshot_alignment = "f1archive_common_cutoff"
     frame["_position_sort"] = pd.to_numeric(frame.get("position"), errors="coerce")
     frame = frame.sort_values(["_position_sort", "driver_id"], na_position="last")
@@ -361,7 +371,7 @@ def get_replay_state(
         {target: _safe_value(row.get(source)) for source, target in columns.items()}
         for row in frame.to_dict(orient="records")
     ]
-    if snapshot_alignment == "f1archive_common_cutoff":
+    if cutoff_time_ns is not None:
         for driver, end_ns in zip(drivers, frame["f1archive_end_ns"], strict=True):
             driver["elapsed_since_line_s"] = (cutoff_time_ns - int(end_ns)) / 1e9
             driver["reported_deficit_at_line"] = driver["laps_behind_leader"]
@@ -369,7 +379,10 @@ def get_replay_state(
     try:
         temporal_dir, temporal_version = _temporal_dataset()
         events, event_data_available = _cutoff_events(
-            temporal_dir, year, str(event_id), lap,
+            temporal_dir,
+            year,
+            str(event_id),
+            lap,
         )
     except ReplayDataUnavailable:
         temporal_version = None
