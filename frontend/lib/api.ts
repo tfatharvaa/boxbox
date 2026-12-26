@@ -1,3 +1,4 @@
+import { adjustedLoss, sameRun } from "./sensitivity.mjs";
 import type { ReplayRace, ReplaySnapshot } from "@/lib/predictionTypes";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
@@ -83,18 +84,20 @@ export type StrategyOptions = {
   paceDelta?: number;
   degradation?: number;
   paceSigma?: number;
+  offsets?: number[];
   profileDegradation?: number;
 };
 
-export async function compareScenario(snapshot: ReplaySnapshot, options: StrategyOptions, signal: AbortSignal) {
+export async function compareScenario(snapshot: ReplaySnapshot, options: StrategyOptions, signal: AbortSignal, progress?: () => void) {
   const { driver, lap, loss, samples, seed, compound, paceDelta, degradation, paceSigma, profileDegradation } = options;
+  const effectiveLoss = options.offsets ? adjustedLoss(loss, options.offsets) : loss;
   async function run(stop: boolean): Promise<Scenario> {
     const response = await fetch(`${API_BASE}/simulate/s1`, {
       method: "POST", signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         year: snapshot.year, event: snapshot.event, round_number: snapshot.round,
         lap: snapshot.lap, field_scope: "strict", seed, samples,
-        pit_stops: stop ? [{ driver_id: driver, lap, loss_s: loss,
+        pit_stops: stop ? [{ driver_id: driver, lap, loss_s: effectiveLoss,
           ...(compound ? { compound, pace_delta_s: paceDelta, degradation_s_per_lap: degradation } : {}) }] : [],
         profile_adjustments: stop && (paceSigma !== undefined || profileDegradation !== undefined) ? {
           [driver]: {
@@ -111,15 +114,15 @@ export async function compareScenario(snapshot: ReplaySnapshot, options: Strateg
     return body;
   }
   const baseline = await run(false);
+  signal.throwIfAborted();
+  progress?.();
   const trial = await run(true);
-  const field = (value: Scenario) => JSON.stringify(value.results.map(r => r.driver_id));
-  if (baseline.model_version !== trial.model_version || field(baseline) !== field(trial) ||
-      baseline.cutoff_time_ns !== trial.cutoff_time_ns) throw new Error("Scenario inputs changed. Retry this comparison.");
+  if (!sameRun(baseline, trial)) throw new Error("Scenario inputs changed. Retry this comparison.");
   const pair = [baseline, trial].map(value => {
     const row = value.results.find(r => r.driver_id === driver);
     if (!row) throw new Error("Choose a driver still in the simulation.");
     return row;
   });
-  return { pair, version: baseline.model_version, excluded: baseline.excluded_drivers, samples, seed,
+  return { pair, effectiveLoss, version: baseline.model_version, excluded: baseline.excluded_drivers, samples, seed,
     dataset: baseline.dataset_version, cutoff: baseline.cutoff_time_ns, scenario: options };
 }
