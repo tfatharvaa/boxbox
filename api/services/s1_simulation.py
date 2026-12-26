@@ -294,6 +294,9 @@ def simulate_s1(
     positions = np.empty_like(order)
     positions[np.arange(samples)[:, None], order] = np.arange(1, len(normalized) + 1)
 
+    quantiles = [0.1, 0.5, 0.9]
+    times = np.quantile(total_times, quantiles, axis=0)
+    ranks = np.quantile(positions, quantiles, axis=0)
     results = []
     for index, driver in enumerate(normalized):
         place = positions[:, index]
@@ -303,14 +306,14 @@ def simulate_s1(
             "podium_probability": float(np.mean(place <= min(3, len(normalized)))),
             "expected_finish_position": float(np.mean(place)),
             "remaining_time_distribution_s": {
-                "p10": float(np.quantile(total_times[:, index], 0.10)),
-                "p50": float(np.quantile(total_times[:, index], 0.50)),
-                "p90": float(np.quantile(total_times[:, index], 0.90)),
+                "p10": float(times[0, index]),
+                "p50": float(times[1, index]),
+                "p90": float(times[2, index]),
             },
             "finish_position_distribution": {
-                "p10": float(np.quantile(place, 0.10)),
-                "p50": float(np.quantile(place, 0.50)),
-                "p90": float(np.quantile(place, 0.90)),
+                "p10": float(ranks[0, index]),
+                "p50": float(ranks[1, index]),
+                "p90": float(ranks[2, index]),
             },
         })
     return {

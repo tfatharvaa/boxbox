@@ -315,3 +315,11 @@ def test_common_clock_credits_partial_lap_and_allows_follower_to_win():
     result = simulate_s1([leader, follower], cutoff_lap=5, max_lap=8, seed=1)
     assert result["results"][1]["remaining_time_distribution_s"]["p50"] == 268
     assert result["results"][1]["win_probability"] == 1
+
+
+def test_seeded_quantiles_preserve_driver_axis():
+    rows = simulate_s1(_drivers(), cutoff_lap=5, max_lap=30, seed=42, samples=1000)["results"]
+    assert [r["finish_position_distribution"]["p50"] for r in rows] == [1, 2]
+    assert rows[0]["remaining_time_distribution_s"] == pytest.approx(
+        {"p10": 2257.759526, "p50": 2263.203495, "p90": 2268.036728}
+    )
