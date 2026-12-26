@@ -254,3 +254,15 @@ def test_replay_requires_explicit_version_when_multiple_are_installed(monkeypatc
         assert "select a dataset version" in str(error)
     else:
         raise AssertionError("ambiguous local dataset versions must be rejected")
+
+
+def test_index_cache_isolated_and_invalidated(tmp_path, monkeypatch):
+    path = tmp_path / "lap_state.parquet"
+    monkeypatch.setattr(race_replay, "_lap_dataset", lambda: (tmp_path, "fixture"))
+    _lap_rows().to_parquet(path)
+    race_replay.get_replay_races()[0]["event"] = "edited"
+    assert race_replay.get_replay_races()[0]["event"] != "edited"
+    replacement = tmp_path / "new.parquet"
+    _lap_rows().assign(event_name="Updated").to_parquet(replacement)
+    replacement.replace(path)
+    assert race_replay.get_replay_races()[0]["event"] == "Updated"

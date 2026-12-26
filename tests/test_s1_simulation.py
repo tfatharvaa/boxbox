@@ -323,3 +323,11 @@ def test_seeded_quantiles_preserve_driver_axis():
     assert rows[0]["remaining_time_distribution_s"] == pytest.approx(
         {"p10": 2257.759526, "p50": 2263.203495, "p90": 2268.036728}
     )
+
+
+def test_draw_batches_preserve_seeded_results(monkeypatch):
+    from api.services import s1_simulation as engine
+    options = dict(cutoff_lap=5, max_lap=30, seed=7, samples=1103)
+    reference = simulate_s1(_drivers(), **options)
+    monkeypatch.setattr(engine, "DRAW_BATCH", 1103)
+    assert simulate_s1(_drivers(), **options) == reference

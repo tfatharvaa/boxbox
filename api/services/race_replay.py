@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +117,16 @@ def get_replay_races() -> list[dict[str, Any]]:
     directory, version = _lap_dataset()
     path = directory / "lap_state.parquet"
     try:
+        stat = path.stat()
+    except OSError as error:
+        raise ReplayDataUnavailable("installed lap-state table could not be read") from error
+    rows = _race_index(path, version, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    return [row.copy() for row in rows]
+
+
+@lru_cache(maxsize=2)
+def _race_index(path: Path, version: str, inode: int, modified: int, changed: int, size: int):
+    try:
         with duckdb.connect(database=":memory:") as connection:
             rows = connection.execute(
                 """
@@ -140,7 +151,7 @@ def get_replay_races() -> list[dict[str, Any]]:
                     SELECT season, round, event_name, event_id, lap_number,
                            min(end_ns) AS cutoff_ns
                     FROM laps
-                    WHERE position = 1 AND end_ns IS NOT NULL
+                    WHERE position = 1 AND end_ns IS NOT NULL AND lap_number BETWEEN 1 AND 10
                     GROUP BY season, round, event_name, event_id, lap_number
                 ), coverage AS (
                     SELECT leaders.season, leaders.round, leaders.event_id,

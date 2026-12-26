@@ -10,18 +10,13 @@ import {
   Users,
   Activity,
   LineChart,
-  Table2,
-  LayoutGrid,
 } from "lucide-react";
 import { getRaces, predictEnsemble, predictSingleModel } from "@/lib/api";
 
 import type {
   Race,
-  EnsembleSummaryRow,
   DriverRow,
   EnsembleResult,
-  SingleSummaryRow,
-  SingleLatest,
   SingleModelResult,
   MainTab,
 } from "@/lib/predictionTypes";
@@ -119,10 +114,6 @@ export default function HomePage() {
     }
   }
 
-  const isCorrect =
-    ensembleResult?.actual_winner &&
-    ensembleResult.final_winner === ensembleResult.actual_winner;
-
   const chartRows = useMemo(() => {
     if (mode === "ensemble" && ensembleResult) {
       const grouped: Record<string, { lap: number; value: number }[]> = {};
@@ -190,9 +181,6 @@ export default function HomePage() {
             >
               {mode === "ensemble" && ensembleResult ? (
                 (() => {
-                  const tone = getConfidenceTone(
-                    ensembleResult.confidence_value,
-                  );
                   const matched =
                     ensembleResult.actual_winner &&
                     ensembleResult.final_winner ===
@@ -230,7 +218,6 @@ export default function HomePage() {
                         <div className="mt-8 max-w-2xl">
                           <ConfidenceBar
                             value={ensembleResult.confidence_value}
-                            barClassName={tone.bar}
                           />
                         </div>
 
@@ -319,7 +306,6 @@ export default function HomePage() {
                             value={
                               singleResult.latest.predicted_win_probability
                             }
-                            barClassName={tone.bar}
                           />
                         </div>
 
@@ -387,7 +373,6 @@ export default function HomePage() {
                     <div className="mt-8 max-w-2xl">
                       <ConfidenceBar
                         value={0.0}
-                        barClassName="from-slate-600 via-slate-500 to-slate-400"
                       />
                     </div>
 
@@ -1005,10 +990,8 @@ export default function HomePage() {
 
 function ConfidenceBar({
   value,
-  barClassName,
 }: {
   value: number;
-  barClassName: string;
 }) {
   const safe = Math.max(0, Math.min(1, value));
 

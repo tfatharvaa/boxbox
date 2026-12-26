@@ -176,3 +176,27 @@ def test_checkpoint_exposes_hash_of_the_loaded_model_artifact(monkeypatch, tmp_p
     result = predictor.predict_one_model_one_checkpoint("logreg", 5, 2023, "Bahrain Grand Prix")
 
     assert result["model_version"] == f"sha256:{hashlib.sha256(artifact.read_bytes()).hexdigest()}"
+
+
+def test_checkpoint_cache_returns_private_frames(tmp_path, monkeypatch):
+    path = tmp_path / "data.csv"
+    monkeypatch.setattr(predictor, "get_dataset_path", lambda lap: path)
+    path.write_text("year\n2023\n")
+    predictor.load_dataset(10).loc[0, "year"] = 0
+    assert predictor.load_dataset(10).iloc[0].year == 2023
+    other = tmp_path / "replacement.csv"
+    other.write_text("year\n2024\n")
+    other.replace(path)
+    assert predictor.load_dataset(10).iloc[0].year == 2024
+
+
+def test_two_full_checkpoint_passes_read_each_csv_once(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(predictor, "get_dataset_path", lambda lap: tmp_path / str(lap))
+    for lap in predictor.CHECKPOINTS:
+        (tmp_path / str(lap)).write_text("year\n2024\n")
+    with patch.object(predictor.pd, "read_csv", wraps=predictor.pd.read_csv) as read:
+        for lap in predictor.CHECKPOINTS * 2:
+            predictor.load_dataset(lap)
+        assert read.call_count == len(predictor.CHECKPOINTS)

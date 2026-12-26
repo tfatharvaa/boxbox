@@ -19,6 +19,7 @@ from api.services.race_replay import ReplayDataUnavailable, _lap_dataset, get_re
 
 MIN_SAMPLES = 100
 MAX_SAMPLES = 10_000
+DRAW_BATCH = 1024
 # A small number of clean laps can produce zero or implausibly tiny residual
 # spread. This floor was selected on 2019–2022 walk-forward diagnostics.
 MIN_PACE_SIGMA_S = 0.75
@@ -221,7 +222,7 @@ def simulate_s1(
 ) -> dict[str, Any]:
     """Simulate an S1 continuation using only caller-supplied cutoff state.
 
-    The RNG draws one fixed sample-by-driver-by-lap noise tensor. Reusing the
+    The RNG draws sample-by-driver-by-lap noise in bounded batches. Reusing the
     same seed and driver order across scenario calls gives common random numbers.
     Timed profiles credit elapsed partial laps. Untimed profiles retain deficits. S1 does not
     model overtaking mechanics or retirement hazards.
@@ -241,42 +242,39 @@ def simulate_s1(
     first_future_lap = min(int(driver["completed_lap"]) for driver in normalized) + 1
     future_laps = max_lap - first_future_lap + 1
     rng = np.random.default_rng(seed)
-    noise = rng.normal(
-        0.0,
-        np.asarray([driver["sigma"] for driver in normalized])[None, :, None],
-        size=(samples, len(normalized), future_laps),
-    )
-    total_times = np.zeros((samples, len(normalized)), dtype=np.float64)
-    completed_laps = np.asarray(
-        [driver["completed_lap"] for driver in normalized], dtype=np.int64
-    )
+    scales = np.asarray([driver["sigma"] for driver in normalized])[None, :, None]
+    total_times = np.empty((samples, len(normalized)), dtype=np.float64)
+    for start in range(0, samples, DRAW_BATCH):
+        batch = total_times[start:start + DRAW_BATCH]
+        noise = rng.normal(0.0, scales, size=(*batch.shape, future_laps))
+        for driver_index, driver in enumerate(normalized):
+            batch[:, driver_index] = 0 if timed else driver["gap"]
+            tyre_age = driver["tyre_age"]
+            current_compound = driver["compound"]
+            current_fresh_pace = driver["fresh_pace"]
+            current_degradation = driver["degradation"]
+            stops_by_lap = {stop.lap: stop for stop in driver["pit_stops"]}
+            first_lap = driver["completed_lap"] + 1
+            for offset, lap in enumerate(range(first_lap, max_lap + 1), start=first_lap - first_future_lap):
+                stop = stops_by_lap.get(lap)
+                if stop is not None:
+                    batch[:, driver_index] += stop.loss_s
+                    tyre_age = 0.0
+                    if stop.compound and stop.compound.casefold() != str(current_compound or "").casefold():
+                        current_fresh_pace = driver["fresh_pace"] + float(stop.pace_delta_s)
+                        current_degradation = float(stop.degradation_s_per_lap)
+                        current_compound = stop.compound
+                tyre_age += 1.0
+                lap_time = (
+                    current_fresh_pace
+                    + current_degradation * tyre_age
+                    + noise[:, driver_index, offset]
+                )
+                if timed and lap == first_lap:
+                    lap_time -= driver["elapsed"]
+                batch[:, driver_index] += np.maximum(lap_time, 1.0)
 
-    for driver_index, driver in enumerate(normalized):
-        total_times[:, driver_index] = 0 if timed else driver["gap"]
-        tyre_age = driver["tyre_age"]
-        current_compound = driver["compound"]
-        current_fresh_pace = driver["fresh_pace"]
-        current_degradation = driver["degradation"]
-        stops_by_lap = {stop.lap: stop for stop in driver["pit_stops"]}
-        first_lap = driver["completed_lap"] + 1
-        for offset, lap in enumerate(range(first_lap, max_lap + 1), start=first_lap - first_future_lap):
-            stop = stops_by_lap.get(lap)
-            if stop is not None:
-                total_times[:, driver_index] += stop.loss_s
-                tyre_age = 0.0
-                if stop.compound and stop.compound.casefold() != str(current_compound or "").casefold():
-                    current_fresh_pace = driver["fresh_pace"] + float(stop.pace_delta_s)
-                    current_degradation = float(stop.degradation_s_per_lap)
-                    current_compound = stop.compound
-            tyre_age += 1.0
-            lap_time = (
-                current_fresh_pace
-                + current_degradation * tyre_age
-                + noise[:, driver_index, offset]
-            )
-            if timed and lap == first_lap:
-                lap_time -= driver["elapsed"]
-            total_times[:, driver_index] += np.maximum(lap_time, 1.0)
+        del noise
 
     finish_laps = max_lap - np.asarray(
         [0 if timed else driver["laps_behind"] for driver in normalized], dtype=np.int64
