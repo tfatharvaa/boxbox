@@ -14,7 +14,7 @@
     "format:check": "prettier --check app components lib --ignore-path .prettierignore e2e playwright.config.ts"
   },
   "dependencies": {
-    "lucide-react": "^0.577.0",
+    "lucide-react": "^1.96.0",
     "motion": "^15.0.3",
     "next": "16.5.3",
     "react": "19.2.3",
