@@ -40,6 +40,9 @@ export type ReplayEvent = {
   flag: string | null;
   source: string | null;
   source_time_kind: string | null;
+  source_timestamp: string | null;
+  driver_number: number | null;
+  source_type: string | null;
 };
 
 export type ReplaySnapshot = {

@@ -162,29 +162,51 @@ def _cutoff_events(
             frame = pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
         except (OSError, ValueError) as error:
             raise ReplayDataUnavailable(f"installed {table} data could not be read") from error
-        if not {"event_id", "lap"} <= set(frame.columns):
+        columns = {str(column).lower(): column for column in frame.columns}
+        event_id_column = columns.get("event_id")
+        lap_column = columns.get("lap") or columns.get("lap_number")
+        if event_id_column is None or lap_column is None:
             continue
-        event_rows = frame.loc[frame.event_id.astype("string").eq(event_id)].copy()
+        event_rows = frame.loc[frame[event_id_column].astype("string").eq(event_id)].copy()
         event_rows_available = event_rows_available or not event_rows.empty
-        event_rows["_reported_lap"] = pd.to_numeric(event_rows["lap"], errors="coerce")
+        event_rows["_reported_lap"] = pd.to_numeric(event_rows[lap_column], errors="coerce")
+        source_type_column = columns.get("source_type")
+        if source_type_column is None:
+            modeled_rows = pd.Series(False, index=event_rows.index)
+        else:
+            modeled_rows = event_rows[source_type_column].astype("string").eq("modeled_reanalysis")
         event_rows = event_rows.loc[
             event_rows["_reported_lap"].notna()
             & event_rows["_reported_lap"].le(cutoff_lap)
-            & ~event_rows.get("source_type", pd.Series(index=event_rows.index, dtype="string"))
-                .astype("string").eq("modeled_reanalysis")
+            & ~modeled_rows
         ]
         for row in event_rows.to_dict(orient="records"):
-            message = _safe_value(row.get("message"))
+            row_columns = {str(column).lower(): column for column in row}
+
+            def value(name: str) -> Any:
+                return row.get(row_columns.get(name, name))
+
+            message = _safe_value(value("message"))
             if message is None:
-                message = _safe_value(row.get("category"))
+                message = _safe_value(value("category"))
+            driver_number = value("driver_number")
+            if driver_number is None:
+                driver_number = value("racingnumber")
+            number = pd.to_numeric(pd.Series([driver_number]), errors="coerce").iloc[0]
+            timestamp = _safe_value(value("source_timestamp"))
+            if timestamp is None:
+                timestamp = _safe_value(value("date"))
             collected.append({
                 "lap": int(row["_reported_lap"]),
                 "kind": kind,
                 "message": message,
-                "status": _safe_value(row.get("status")),
-                "flag": _safe_value(row.get("flag")),
-                "source": _safe_value(row.get("source")),
-                "source_time_kind": _safe_value(row.get("source_time_kind")),
+                "status": _safe_value(value("status")),
+                "flag": _safe_value(value("flag")),
+                "source": _safe_value(value("source")),
+                "source_time_kind": _safe_value(value("source_time_kind")),
+                "source_timestamp": timestamp,
+                "driver_number": int(number) if pd.notna(number) and float(number).is_integer() else None,
+                "source_type": _safe_value(value("source_type")),
             })
     collected.sort(key=lambda event: (event["lap"], event["kind"], event["message"] or ""))
     return collected, event_rows_available
