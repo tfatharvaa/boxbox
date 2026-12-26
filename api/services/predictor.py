@@ -50,6 +50,12 @@ def load_dataset(lap: int) -> pd.DataFrame:
     path = get_dataset_path(lap)
     if not path.exists():
         raise FileNotFoundError(f"Dataset not found: {path}")
+    stat = path.stat()
+    return _checkpoint(path, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size).copy()
+
+
+@lru_cache(maxsize=5)
+def _checkpoint(path: Path, inode: int, modified: int, changed: int, size: int):
     return pd.read_csv(path)
 
 
