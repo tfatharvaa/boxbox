@@ -5,7 +5,6 @@ Using GroupKFold CV identical to other models.
 
 from pathlib import Path
 import pandas as pd
-import numpy as np
 
 from sklearn.model_selection import GroupKFold
 from sklearn.compose import ColumnTransformer

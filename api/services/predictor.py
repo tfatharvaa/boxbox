@@ -64,7 +64,9 @@ def _load_model(path: Path, modified_ns: int, size: int):
     del modified_ns, size
     model = joblib.load(path)
     if not callable(getattr(model, "predict_proba", None)):
-        raise ModelCompatibilityError(f"Model artifact {path.name} does not support probability prediction.")
+        raise ModelCompatibilityError(
+            f"Model artifact {path.name} does not support probability prediction."
+        )
     feature_count = getattr(model, "n_features_in_", len(FEATURE_COLS))
     if feature_count != len(FEATURE_COLS):
         raise ModelCompatibilityError(
@@ -142,20 +144,26 @@ def predict_one_model_one_checkpoint(model_name: str, lap: int, year: int, event
             actual_driver = actual_rows.iloc[0]["driver"]
             actual_rank = int(race_df.index[race_df["driver"] == actual_driver][0] + 1)
 
-    top5 = race_df[
-        [
-            c for c in [
-                "driver",
-                "driver_number",
-                "pred_proba",
-                "position_x",
-                "gap_to_leader_seconds",
-                "compound_x",
-                "tyre_life_x",
-                "stint_x",
-            ] if c in race_df.columns
+    top5 = (
+        race_df[
+            [
+                c
+                for c in [
+                    "driver",
+                    "driver_number",
+                    "pred_proba",
+                    "position_x",
+                    "gap_to_leader_seconds",
+                    "compound_x",
+                    "tyre_life_x",
+                    "stint_x",
+                ]
+                if c in race_df.columns
+            ]
         ]
-    ].head(5).copy()
+        .head(5)
+        .copy()
+    )
 
     top5 = top5.rename(columns={"pred_proba": "win_probability"})
 
@@ -165,7 +173,9 @@ def predict_one_model_one_checkpoint(model_name: str, lap: int, year: int, event
         "model_file": model_file,
         "model_version": model_version,
         "predicted_winner": predicted["driver"],
-        "predicted_driver_number": int(predicted["driver_number"]) if pd.notna(predicted["driver_number"]) else None,
+        "predicted_driver_number": int(predicted["driver_number"])
+        if pd.notna(predicted["driver_number"])
+        else None,
         "predicted_win_probability": float(predicted["pred_proba"]),
         "driver_probabilities": dict(zip(race_df["driver"], race_df["pred_proba"])),
         "actual_winner": actual_driver,
@@ -186,7 +196,11 @@ def choose_final_prediction(latest_df: pd.DataFrame):
     if not xgb_row.empty:
         return xgb_row.iloc[0]["predicted_winner"], "Tie-breaker: XGBoost at latest checkpoint", 1
 
-    return latest_df.iloc[0]["predicted_winner"], "Fallback: first available latest-checkpoint prediction", 1
+    return (
+        latest_df.iloc[0]["predicted_winner"],
+        "Fallback: first available latest-checkpoint prediction",
+        1,
+    )
 
 
 def run_ensemble_prediction(year: int, event: str):
@@ -201,20 +215,24 @@ def run_ensemble_prediction(year: int, event: str):
     if not results:
         raise RaceNotFoundError(f"No predictions are available for {year} {event}.")
 
-    summary_df = pd.DataFrame(
-        [
-            {
-                "lap": r["lap"],
-                "model": MODEL_LABELS[r["model"]],
-                "predicted_winner": r["predicted_winner"],
-                "win_probability": round(r["predicted_win_probability"], 4),
-                "model_version": r.get("model_version"),
-                "actual_winner": r["actual_winner"],
-                "actual_rank": r["actual_rank"],
-            }
-            for r in results
-        ]
-    ).sort_values(["lap", "model"]).reset_index(drop=True)
+    summary_df = (
+        pd.DataFrame(
+            [
+                {
+                    "lap": r["lap"],
+                    "model": MODEL_LABELS[r["model"]],
+                    "predicted_winner": r["predicted_winner"],
+                    "win_probability": round(r["predicted_win_probability"], 4),
+                    "model_version": r.get("model_version"),
+                    "actual_winner": r["actual_winner"],
+                    "actual_rank": r["actual_rank"],
+                }
+                for r in results
+            ]
+        )
+        .sort_values(["lap", "model"])
+        .reset_index(drop=True)
+    )
 
     latest_lap = summary_df["lap"].max()
 
@@ -226,14 +244,19 @@ def run_ensemble_prediction(year: int, event: str):
                 "predicted_winner": r["predicted_winner"],
                 "predicted_win_probability": r["predicted_win_probability"],
             }
-            for r in results if r["lap"] == latest_lap
+            for r in results
+            if r["lap"] == latest_lap
         ]
     )
 
     final_winner, decision_reason, agreement_count = choose_final_prediction(latest_raw_df)
 
     xgb_result = next(
-        (result for result in results if result["lap"] == latest_lap and result["model"] == "xgboost"),
+        (
+            result
+            for result in results
+            if result["lap"] == latest_lap and result["model"] == "xgboost"
+        ),
         None,
     )
     if xgb_result is not None:
@@ -241,7 +264,8 @@ def run_ensemble_prediction(year: int, event: str):
         confidence_label = "Confidence (XGBoost)"
     else:
         winning_model = next(
-            result for result in results
+            result
+            for result in results
             if result["lap"] == latest_lap and result["predicted_winner"] == final_winner
         )
         confidence_value = winning_model["predicted_win_probability"]
@@ -252,10 +276,7 @@ def run_ensemble_prediction(year: int, event: str):
     if actuals:
         actual_winner = actuals[0]
 
-    latest_top5 = {
-        MODEL_LABELS[r["model"]]: r["top5"]
-        for r in results if r["lap"] == latest_lap
-    }
+    latest_top5 = {MODEL_LABELS[r["model"]]: r["top5"] for r in results if r["lap"] == latest_lap}
 
     return {
         "summary": summary_df.to_dict(orient="records"),
@@ -281,24 +302,26 @@ def run_single_model_prediction(year: int, event: str, selected_model: str):
     if not results:
         raise RaceNotFoundError(f"No predictions are available for {year} {event}.")
 
-    summary_df = pd.DataFrame(
-        [
-            {
-                "lap": r["lap"],
-                "predicted_winner": r["predicted_winner"],
-                "win_probability": round(r["predicted_win_probability"], 4),
-                "model_version": r.get("model_version"),
-                "actual_winner": r["actual_winner"],
-                "actual_rank": r["actual_rank"],
-            }
-            for r in results
-        ]
-    ).sort_values("lap").reset_index(drop=True)
+    summary_df = (
+        pd.DataFrame(
+            [
+                {
+                    "lap": r["lap"],
+                    "predicted_winner": r["predicted_winner"],
+                    "win_probability": round(r["predicted_win_probability"], 4),
+                    "model_version": r.get("model_version"),
+                    "actual_winner": r["actual_winner"],
+                    "actual_rank": r["actual_rank"],
+                }
+                for r in results
+            ]
+        )
+        .sort_values("lap")
+        .reset_index(drop=True)
+    )
 
     latest = max(results, key=lambda x: x["lap"])
-    public_latest = {
-        key: value for key, value in latest.items() if key != "driver_probabilities"
-    }
+    public_latest = {key: value for key, value in latest.items() if key != "driver_probabilities"}
 
     return {
         "summary": summary_df.to_dict(orient="records"),
