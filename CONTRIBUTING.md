@@ -42,3 +42,16 @@ CI runs the full platform matrix on main and shared changes. Frontend-only PRs r
 - Version replay inputs, include file identity in cache keys, and test replacement and mutation isolation. Preserve common seeds and field order in scenario comparisons.
 - Attach the JSON benchmark result when changing S1. The 1,000-draw median must stay below three seconds. The synthetic 10,000-draw guard allows 64 MiB of traced allocations to detect a return to the full noise tensor. This excludes native allocations outside Python tracing. Measure process RSS separately for release decisions.
 - Check weekly dependency audit failures and review Dependabot PRs individually. Reproduce findings in a clean environment and retest the legacy app before upgrading runtime packages.
+
+## Check a replay window locally
+
+With a working local replay and Playwright Chromium installed, run these from frontend. Choose valid start positions with at least three seconds of playback remaining. The snapshot route uses laps.
+
+```sh
+node --test scripts/probe-replay.test.mjs
+node scripts/probe-replay.mjs http://127.0.0.1:3000/replay 10 25
+```
+
+The probe opens one Chromium tab at 1280×780. It seeks with the page slider, plays at the default rate for three seconds per position, and requires the slider to advance. Use the slider's own units for other local replay routes. Each JSON line gives the observed range, interval count, p95, maximum and number over 25 ms. These are browser animation intervals. A moving timeline alone cannot establish correct rendering.
+
+Use this for early feedback on a specific section. Keep complete runs for race continuity, cumulative memory, timing and release checks. The samples skip everything between windows, including any failures there.

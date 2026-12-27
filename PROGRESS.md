@@ -2,6 +2,8 @@
 
 **Active stage** [Stage C · Race replay and strategy playground](docs/stages/C_PRODUCT.md)
 
+Stage C tooling (#48) · [Sampled replay checks](CONTRIBUTING.md#check-a-replay-window-locally) support quick iteration. Full playback checks remain separate.
+
 | Task | Status | Evidence or remaining work |
 | --- | --- | --- |
 | 0-001 | Complete | Source, artifacts, frontend working changes, and staging set audited. [Baseline report](docs/progress/BASELINE.md). |
