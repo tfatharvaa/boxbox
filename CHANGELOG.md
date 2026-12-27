@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CI uses uv to cache Python packages and checks the installed dependency graph on each platform.
+
 - Normalized FastF1 and OpenF1 race-control event schemas in replay snapshots and added fail-closed S1 exclusions for explicitly withdrawn or retired drivers reported by cutoff.
 - Added a research-only retrospective stale-state audit and opt-in inference sensitivity evaluator; the runtime continues to reject unresolved stale states.
 - Added a 0.75 s/lap pace-uncertainty floor for short-history profiles, versioned as S1 v4. It reduces zero-probability outcomes but does not improve top-1 versus the cutoff leader; C-002 remains open.
