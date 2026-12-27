@@ -35,28 +35,30 @@ def derive_lap_line_gaps(laps: pd.DataFrame) -> pd.DataFrame:
     results: list[dict] = []
     for (season, round_number), event in rows.groupby(["season", "round"], sort=True):
         points: list[dict] = []
-        by_driver: dict[str, list[dict]] = {}
+        by_driver: dict[str, list[float]] = {}
         for driver_id, driver_laps in event.groupby("driver_id", sort=False):
             driver_laps = driver_laps.sort_values("lap_number", kind="stable").copy()
             elapsed_s = 0.0
             expected_lap = 1
             clock_valid = True
-            driver_points = []
-            for _, row in driver_laps.iterrows():
-                lap_number = int(row["lap_number"])
-                lap_time = row["lap_time"]
+            crossings: list[float] = []
+            for lap, lap_time, position in zip(
+                driver_laps["lap_number"], driver_laps["lap_time"], driver_laps["position"],
+                strict=True,
+            ):
+                lap_number = int(lap)
                 if lap_number != expected_lap or pd.isna(lap_time):
                     clock_valid = False
                 if clock_valid:
                     elapsed_s += float(lap_time)
+                    crossings.append(elapsed_s)
                 point = {
                     "driver_id": str(driver_id), "lap_number": lap_number,
-                    "position": row["position"], "elapsed_s": elapsed_s if clock_valid else None,
+                    "position": position, "elapsed_s": elapsed_s if clock_valid else None,
                 }
-                driver_points.append(point)
                 points.append(point)
                 expected_lap = lap_number + 1
-            by_driver[str(driver_id)] = driver_points
+            by_driver[str(driver_id)] = crossings
         leader_points = sorted(
             (point for point in points if pd.notna(point["position"]) and float(point["position"]) == 1 and point["elapsed_s"] is not None),
             key=lambda point: point["elapsed_s"],
@@ -81,8 +83,7 @@ def derive_lap_line_gaps(laps: pd.DataFrame) -> pd.DataFrame:
                 ahead_position = float(point["position"]) - 1
                 same_lap_ahead = positions_by_lap.get((point["lap_number"], ahead_position))
                 if same_lap_ahead is not None:
-                    ahead_history = by_driver[same_lap_ahead["driver_id"]]
-                    ahead_times = [candidate["elapsed_s"] for candidate in ahead_history if candidate["elapsed_s"] is not None]
+                    ahead_times = by_driver[same_lap_ahead["driver_id"]]
                     ahead_index = bisect.bisect_right(ahead_times, elapsed_s) - 1
                     if ahead_index >= 0:
                         interval = elapsed_s - ahead_times[ahead_index]
@@ -102,16 +103,32 @@ def derive_lap_line_gaps(laps: pd.DataFrame) -> pd.DataFrame:
     return result.sort_values(KEY_COLUMNS, kind="stable").reset_index(drop=True)
 
 
+def _file_hash(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def build_dataset(laps_path: Path, output_dir: Path) -> Path:
-    laps = pd.read_parquet(laps_path)
-    gaps = derive_lap_line_gaps(laps)
-    source_hash = hashlib.sha256(laps_path.read_bytes()).hexdigest()
+    source_hash = _file_hash(laps_path)
     version_hash = hashlib.sha256(f"{source_hash}:{TRANSFORMATION_VERSION}".encode()).hexdigest()[:16]
     dataset_version = f"{TRANSFORMATION_VERSION}-{version_hash}"
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / dataset_version
     if target.exists():
+        manifest = json.loads((target / "manifest.json").read_text())
+        if (
+            manifest.get("dataset_version") != dataset_version
+            or manifest.get("transformation_version") != TRANSFORMATION_VERSION
+            or manifest.get("source_sha256") != source_hash
+            or manifest.get("files", {}).get("lap_line_gaps.parquet")
+            != _file_hash(target / "lap_line_gaps.parquet")
+        ):
+            raise ValueError(f"Cached lap-line dataset failed integrity check: {target}")
         return target
+    laps = pd.read_parquet(laps_path)
+    gaps = derive_lap_line_gaps(laps)
+    if _file_hash(laps_path) != source_hash:
+        raise ValueError("Lap source changed during transformation")
     with tempfile.TemporaryDirectory(prefix=f".{dataset_version}-", dir=output_dir) as temporary:
         temporary_dir = Path(temporary)
         data_path = temporary_dir / "lap_line_gaps.parquet"
@@ -131,7 +148,7 @@ def build_dataset(laps_path: Path, output_dir: Path) -> Path:
                 "availability": "null if lap 1 is absent, any prior lap time is missing, or a timing/position match is unavailable",
                 "limitations": "lap-line timing state only; does not claim an instantaneous in-sector gap",
             },
-            "files": {"lap_line_gaps.parquet": hashlib.sha256(data_path.read_bytes()).hexdigest()},
+            "files": {"lap_line_gaps.parquet": _file_hash(data_path)},
         }
         (temporary_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         temporary_dir.rename(target)

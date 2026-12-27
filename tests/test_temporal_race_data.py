@@ -54,3 +54,28 @@ def test_local_reanalysis_requires_timezone_and_converts_to_utc_for_cutoff():
     ])
     visible = observations_as_of(frame, "2019-03-17T02:30:00Z", time_kind="local_hour", local_timezone="Australia/Melbourne")
     assert visible["value"].tolist() == [1]
+
+
+def test_interval_loader_aligns_driver_columns_and_preserves_missing_values(tmp_path):
+    import json
+
+    from scripts.data.build_temporal_race_data import load_f1archive_interval_year
+
+    path = tmp_path / "season=2020" / "round=01" / "intervals.json"
+    path.parent.mkdir(parents=True)
+    (tmp_path / "manifest.json").write_text(json.dumps({"sessions": [
+        {"season": 2020, "round": 1, "stream_start_utc": "2020-07-05T14:00:00+01:00"}
+    ]}))
+    path.write_text(json.dumps({"session": "synthetic", "drivers": {
+        "1": {"ts_ns": [0, 1_000_000_001], "position": [2, 1],
+              "gap_to_leader": ["+1 LAP", 0], "gap_to_car_ahead": [1.25, None]},
+        "2": {"ts_ns": [500_000_000]},
+        "3": {"ts_ns": []},
+    }}))
+
+    first, second, other = load_f1archive_interval_year(tmp_path, 2020)["timing_intervals"]
+    assert (first["position"], first["gap_to_leader_laps"], first["interval_s"]) == (2, 1, 1.25)
+    assert second["source_timestamp"] == "2020-07-05T13:00:01.000000001+00:00"
+    assert (second["position"], second["gap_to_leader_s"], second["interval"]) == (1, 0, None)
+    assert other["driver_number"] == "2"
+    assert other["position"] is other["gap_to_leader"] is other["interval"] is None
