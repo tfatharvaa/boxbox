@@ -33,6 +33,8 @@ npx playwright install chromium --only-shell
 npm run e2e
 ```
 
+For parity with the CI Python installer, run `uv pip install -r requirements-dev.txt` inside a fresh Python 3.14 virtual environment with uv 0.11.23. Run `python -m pip check` to verify the dependency graph if your environment includes pip. The CI workflow uses the isolated runner's setup-python interpreter. Its cache contains uv packages and is keyed on both requirements files. The pip setup above remains supported locally.
+
 CI runs the full platform matrix on main and shared changes. Frontend-only PRs retain the Linux API contract check. Python scripts or tests alone skip the frontend matrix. Browser fixtures use port 3127 and synthetic API responses. Keep real-data checks local.
 
 ## Ownership and review

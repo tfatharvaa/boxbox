@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CI uses uv to cache Python packages and checks the installed dependency graph on each platform.
 - Reuse verified lap-line datasets before decoding laps and index valid crossings once per driver (#46).
 
 - Normalized FastF1 and OpenF1 race-control event schemas in replay snapshots and added fail-closed S1 exclusions for explicitly withdrawn or retired drivers reported by cutoff.
