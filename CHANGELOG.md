@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added an optional local Chromium replay probe for selected slider windows (#48).
 - CI uses uv to cache Python packages and checks the installed dependency graph on each platform.
 - Reuse verified lap-line datasets before decoding laps and index valid crossings once per driver (#46).
 
