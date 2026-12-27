@@ -56,6 +56,8 @@ jobs:
         with:
           version: '0.11.23'
           enable-cache: true
+          # Pull requests can restore main's cache. Only main publishes it.
+          save-cache: ${{ github.event_name == 'push' }}
           cache-dependency-glob: 'requirements*.txt'
       - run: uv pip install --system -r requirements-dev.txt
       - run: python -m pip check
