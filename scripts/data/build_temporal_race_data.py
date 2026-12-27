@@ -218,15 +218,16 @@ def load_f1archive_interval_year(source_root: Path, year: int) -> dict[str, list
         stream_start_time = pd.Timestamp(stream_start).tz_convert("UTC")
         for driver_number, values in document.get("drivers", {}).items():
             timestamps = values.get("ts_ns", [])
-            count = len(timestamps)
-            for index in range(count):
+            # dict.get constructs its default even when a column is present.
+            # Avoid allocating a full fallback column per observation.
+            for index, timestamp in enumerate(timestamps):
                 row = {
-                    "date": (stream_start_time + pd.to_timedelta(int(timestamps[index]), unit="ns")).isoformat(),
+                    "date": (stream_start_time + pd.to_timedelta(int(timestamp), unit="ns")).isoformat(),
                     "source_time_origin": "F1Archive stream_start_utc plus source ts_ns",
                     "driver_number": driver_number,
-                    "position": values.get("position", [None] * count)[index],
-                    "gap_to_leader": values.get("gap_to_leader", [None] * count)[index],
-                    "interval": values.get("gap_to_car_ahead", [None] * count)[index],
+                    "position": values["position"][index] if "position" in values else None,
+                    "gap_to_leader": values["gap_to_leader"][index] if "gap_to_leader" in values else None,
+                    "interval": values["gap_to_car_ahead"][index] if "gap_to_car_ahead" in values else None,
                 }
                 add_context(result["timing_intervals"], [row], session, "F1Archive / F1 live timing", "observed_session")
     return result
