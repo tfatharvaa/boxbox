@@ -28,3 +28,7 @@
 | B-005 | Complete | Completed a local-only export of the selected B-004 research candidate as five cutoff-specific model/calibrator bundles. Serialized predictions match in-memory logits and calibrated probabilities exactly on 256 2024 validation rows per cutoff. Total bundle size is 12,938 bytes; fit/calibration took 0.029 s; race-field inference p50/p95 is 0.392/0.420 ms on this machine; peak RSS was 236 MB. A model-card draft is generated locally. The binary remains ignored and is not activated or released; operator approval is still required for any model publication or activation. [B-005 export/parity record](docs/research/B005_CANDIDATE_EXPORT.md). |
 
 The Stage B work is tracked in issue #2 and the active B-004 comparison branch is `research/b-004-clean-issue-12`. Research records should capture experiment ID, question, data revision, split, feature schema, seed, command, metrics, cost and adoption decision.
+
+## Compute audit · Lap-line gaps (#46)
+
+On a synthetic input with 10 races, 20 drivers and 60 laps per driver, the median of three repeat builds used 0.103 ms of process CPU versus 195.116 ms previously. Traced peak Python allocation on an additional repeat was 401,574 versus 13,268,063 bytes. Cold process CPU was 53 versus 233 ms in one run. These are in-process measurements with Python 3.14.7 on one machine, excluding imports. Output parity was checked separately on 193,676 local lap rows.
