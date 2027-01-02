@@ -19,7 +19,7 @@ packaging==26.0
 pandas==2.3.3
 pillow==13.0.0
 platformdirs==4.16.0
-pycparser==3.0
+pycparser==3.12
 PyJWT==2.15.0
 pyparsing==3.3.2
 python-dateutil==4.0.0
