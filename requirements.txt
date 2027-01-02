@@ -23,7 +23,7 @@ pycparser==3.0
 PyJWT==2.15.0
 pyparsing==3.3.2
 python-dateutil==4.0.0
-python-multipart==0.0.31
+python-multipart==0.0.37
 pytz==2026.6
 RapidFuzz==3.14.3
 requests==2.33.0
