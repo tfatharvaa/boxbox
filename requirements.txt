@@ -10,7 +10,7 @@ fastapi==0.135.1
 fastf1==3.10.0
 fonttools==4.61.1
 idna==3.15
-joblib==1.5.3
+joblib==1.6.0
 kiwisolver==1.4.9
 matplotlib==3.10.8
 msgpack==1.2.4
